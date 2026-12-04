@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Transfer Desk</title>
+  <title>Supply OS · ETA Update</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6d3f4' stroke-width='2'><path d='M12 2.7 22 8l-10 5.3L2 8l10-5.3zM2 12l10 5.3L22 12'/></svg>">
   <link rel="stylesheet" href="/static/styles.css">
   <script type="module" src="/static/app.js"></script>
 </head>
@@ -14,49 +15,62 @@
     <symbol id="inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-7z"/></symbol>
     <symbol id="calendar" viewBox="0 0 24 24"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5m-7-11h12M8 2v4m8-4v4"/><circle cx="18" cy="17" r="5"/><path d="M18 15v2l1 1"/></symbol>
     <symbol id="compare" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8a2 2 0 0 0 2 2h4m-2-2 2 2-2 2M18 16V8a2 2 0 0 0-2-2h-4m2 2-2-2 2-2"/></symbol>
-    <symbol id="history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.6 6.4M3 12V6m0 6h6m3-5v5l3 2"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path d="M8 5.5 19 12 8 18.5z"/></symbol>
-    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10zM9 12l2 2 4-4"/></symbol>
+    <symbol id="check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.3 2.3 4.8-5"/></symbol>
     <symbol id="alert" viewBox="0 0 24 24"><path d="M10.3 4.6 2.6 18a1.4 1.4 0 0 0 1.2 2h16.4a1.4 1.4 0 0 0 1.2-2L13.7 4.6a2 2 0 0 0-3.4 0zM12 9v4m0 3h.01"/></symbol>
-    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zm0 0v7h7M8 13h8m-8 4h8"/></symbol>
   </svg>
   <header class="topbar">
     <div class="bar-inner">
-      <a class="brand" href="/" aria-label="Transfer Desk home"><span class="brand-mark"><svg><use href="#layers"/></svg></span>Transfer Desk</a>
-      <span class="bar-separator"></span>
-      <span class="top-label">Supply planning</span>
-      <div class="top-right"><span id="mode" class="mode"></span><span class="environment"><i></i> Mock ERP</span></div>
+      <a class="brand" href="/" aria-label="Supply OS home"><span class="brand-mark"><svg><use href="#layers"/></svg></span>Supply OS</a>
+      <nav class="top-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="/">Supply</a>
+        <a class="nav-link" href="/review" aria-current="page">ETA Update</a>
+      </nav>
+      <div class="top-right">
+        <span class="plan-date"><svg><use href="#calendar"/></svg><span id="horizon">Loading plan</span></span>
+        <span id="mode" class="mode"></span>
+        <a class="nav-link ops-link" href="/ops">AI Ops</a>
+        <span class="environment"><i></i> Mock ERP</span>
+      </div>
     </div>
   </header>
   <main class="workspace">
-    <div class="intro">
-      <div><h1>Supplier delay review</h1><p>See what a supplier delay puts at risk, compare transfer options, and approve a move.</p></div>
-      <div class="plan-date"><svg><use href="#calendar"/></svg><span id="horizon">Loading plan</span></div>
-    </div>
     <div class="layout">
       <div class="stack">
         <section class="panel" aria-labelledby="message-title">
-          <header class="panel-head"><h2 id="message-title"><svg><use href="#inbox"/></svg> Supplier email</h2><button class="button small" type="button" id="load-sample">Load example</button></header>
+          <header class="panel-head">
+            <h2 id="message-title">Original mail</h2>
+            <button class="button small" type="button" id="load-sample">Load example</button>
+          </header>
           <form id="case-form" class="pad">
-            <label for="message">Message text</label>
-            <textarea id="message" name="message" required maxlength="24000" placeholder="Paste the supplier’s message here…"></textarea>
-            <div class="form-footer"><span id="order-hint"></span><button class="button primary" type="submit" id="analyze"><svg><use href="#play"/></svg><span>Analyze email</span></button></div>
+            <label for="message">Message body</label>
+            <textarea id="message" name="message" required maxlength="24000" placeholder="Paste the supplier’s email here…"></textarea>
+            <div class="form-footer">
+              <span id="order-hint"></span>
+              <button class="button primary" type="submit" id="analyze"><svg><use href="#play"/></svg><span>Analyze email</span></button>
+            </div>
             <p id="error" class="error" role="alert" hidden></p>
           </form>
         </section>
         <section class="panel" aria-labelledby="evidence-title" id="evidence-panel" hidden>
-          <header class="panel-head"><h2 id="evidence-title"><svg><use href="#file"/></svg> Source evidence</h2></header>
+          <header class="panel-head"><h2 id="evidence-title"><svg><use href="#file"/></svg> Verified source quote</h2></header>
           <div class="pad evidence"><blockquote id="evidence"></blockquote><p id="evidence-meta"></p></div>
         </section>
       </div>
       <div class="stack">
         <section class="panel decision" aria-labelledby="decision-title">
-          <header class="panel-head"><h2 id="decision-title"><svg><use href="#shield"/></svg> Transfer decision</h2><span id="decision-state" class="muted">Pending assessment</span></header>
-          <div class="pad" id="decision" aria-live="polite"><p class="empty-copy">Analyze a message to compare the shortage, available transfers, and freight cost.</p></div>
+          <header class="panel-head">
+            <h2 id="decision-title">Extracted Data</h2>
+            <div id="decision-header-action"><span id="decision-state" class="muted">Pending assessment</span></div>
+          </header>
+          <div class="pad" id="decision" aria-live="polite"><p class="empty-copy">Analyze a supplier email to inspect extracted ETA fields, transfer options, and freight cost.</p></div>
         </section>
         <section class="panel impact" aria-labelledby="impact-title">
-          <header class="panel-head"><h2 id="impact-title"><svg><use href="#compare"/></svg> Inventory impact</h2><span id="status" class="status">Awaiting analysis</span></header>
+          <header class="panel-head">
+            <h2 id="impact-title">Inventory impact</h2>
+            <span id="status" class="status">Awaiting analysis</span>
+          </header>
           <div class="pad results" id="results" aria-live="polite"></div>
         </section>
       </div>

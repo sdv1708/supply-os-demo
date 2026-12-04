@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS chat_actions (id TEXT PRIMARY KEY, thread_id TEXT NOT
 CREATE TABLE IF NOT EXISTS supplier_outbox (id TEXT PRIMARY KEY, action_id TEXT NOT NULL UNIQUE REFERENCES chat_actions(id),
   message_id TEXT NOT NULL REFERENCES supplier_mail(id), recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
   sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS llm_telemetry (id TEXT PRIMARY KEY, scope TEXT NOT NULL, ref_id TEXT, task TEXT NOT NULL,
+  provider TEXT NOT NULL, model TEXT NOT NULL, latency_ms REAL NOT NULL, prompt_tokens INTEGER,
+  completion_tokens INTEGER, total_tokens INTEGER, cost_usd REAL, outcome TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS operator_feedback (id TEXT PRIMARY KEY, ref_type TEXT NOT NULL, ref_id TEXT NOT NULL,
+  verdict TEXT NOT NULL, reason TEXT, notes TEXT, payload TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 """
 
 

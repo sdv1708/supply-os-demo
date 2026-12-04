@@ -1,11 +1,13 @@
 import json
-import os
 import re
 from datetime import date
+from time import perf_counter
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
+
+from . import llm
 
 
 class Claim(BaseModel):
@@ -114,24 +116,48 @@ def validate_claim(claim, text, as_of):
     return claim
 
 
-def extractor_mode():
-    return os.getenv('LLM_MODEL', 'gpt-4.1-mini') if os.getenv('OPENAI_API_KEY') else 'local rules'
+def extractor_mode(task='default'):
+    return llm.model_for(task)
 
 
-def chat_message(messages, **settings):
+def chat_message(messages, *, task='agent', **settings):
+    model = extractor_mode(task)
+    key = llm.api_key()
+    payload = {'model': model, 'messages': messages, **settings}
+    if llm.is_openai_url():
+        payload['store'] = False
+        if 'tools' in payload and model.startswith('gpt-6') and 'reasoning_effort' not in payload:
+            payload['reasoning_effort'] = 'none'
+    started = perf_counter()
     response = httpx.post(
-        'https://api.openai.com/v1/chat/completions',
-        headers={'Authorization': f"Bearer {os.environ['OPENAI_API_KEY']}"}, timeout=18,
-        json={'model': extractor_mode(), 'store': False, 'messages': messages, **settings},
+        f'{llm.base_url()}/chat/completions',
+        headers={'Authorization': f'Bearer {key}'}, timeout=25,
+        json=payload,
     )
     response.raise_for_status()
-    return response.json()['choices'][0]['message']
+    data = response.json()
+    latency_ms = round((perf_counter() - started) * 1000, 2)
+    usage = data.get('usage') or {}
+    prompt_tokens = usage.get('prompt_tokens')
+    completion_tokens = usage.get('completion_tokens')
+    total_tokens = usage.get('total_tokens')
+    if total_tokens is None and (prompt_tokens is not None or completion_tokens is not None):
+        total_tokens = (prompt_tokens or 0) + (completion_tokens or 0)
+    llm.set_last_call_meta({
+        'provider': llm.provider_name(),
+        'model': model,
+        'latency_ms': latency_ms,
+        'prompt_tokens': prompt_tokens,
+        'completion_tokens': completion_tokens,
+        'total_tokens': total_tokens,
+        'cost_usd': llm.estimate_cost_usd(model, prompt_tokens, completion_tokens),
+    })
+    return data['choices'][0]['message']
 
 
 def extract(body, as_of):
     text = current_message(body)
-    api_key = os.getenv('OPENAI_API_KEY')
-    if not api_key:
+    if extractor_mode('extraction') == 'local rules':
         return validate_claim(local_claim(text, as_of), text, as_of)
 
     instruction = (
@@ -146,11 +172,13 @@ def extract(body, as_of):
     try:
         message = chat_message(
             [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': text}],
+            task='extraction',
             response_format={'type': 'json_schema', 'json_schema': {
                 'name': 'supplier_delay_claim', 'strict': True, 'schema': Claim.model_json_schema(),
             }},
         )
         claim = Claim.model_validate(json.loads(message['content']))
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        llm.pop_last_call_meta()
         raise ExtractionError('The configured model could not complete extraction. Submit the email again to retry.') from exc
     return validate_claim(claim, text, as_of)

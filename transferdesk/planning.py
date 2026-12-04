@@ -7,13 +7,17 @@ def project(snapshot, eta=None, draft=None):
     first = date.fromisoformat(snapshot["as_of"])
     last = date.fromisoformat(snapshot["through"])
     movements = defaultdict(int)
+    inbound_po = defaultdict(int)
+    inbound_to = defaultdict(int)
     for inbound in snapshot.get('purchase_orders', [purchase] if purchase else []):
         arrival = eta if eta and purchase and inbound['id'] == purchase['id'] else inbound['eta']
         movements[(inbound['warehouse'], arrival)] += inbound['quantity']
+        inbound_po[(inbound['warehouse'], arrival)] += inbound['quantity']
     transfers = snapshot["transfers"] + ([draft] if draft else [])
     for transfer in transfers:
         movements[(transfer["source"], transfer["ship_date"])] -= transfer["quantity"]
         movements[(transfer["destination"], transfer["arrival_date"])] += transfer["quantity"]
+        inbound_to[(transfer["destination"], transfer["arrival_date"])] += transfer["quantity"]
 
     series = {}
     for warehouse in snapshot["warehouses"]:
@@ -26,7 +30,18 @@ def project(snapshot, eta=None, draft=None):
             demand = snapshot["demand"][warehouse_id][day]
             unmet = max(0, demand - max(0, available))
             stock = max(0, available - demand)
-            rows.append({"date": day, "stock": stock, "unmet": unmet, "movement_gap": max(0, -available)})
+            po_in = inbound_po[(warehouse_id, day)]
+            to_in = inbound_to[(warehouse_id, day)]
+            rows.append({
+                "date": day,
+                "stock": stock,
+                "demand": demand,
+                "supply": po_in + to_in,
+                "po_supply": po_in,
+                "to_supply": to_in,
+                "unmet": unmet,
+                "movement_gap": max(0, -available),
+            })
         series[warehouse_id] = rows
     return series
 

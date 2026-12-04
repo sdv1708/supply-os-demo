@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Transfer Desk · Inventory workspace</title>
+  <title>Supply OS · Supply</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6d3f4' stroke-width='2'><path d='M12 2.7 22 8l-10 5.3L2 8l10-5.3zM2 12l10 5.3L22 12'/></svg>">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/workspace.css">
   <script type="module" src="/static/workspace.js"></script>
@@ -21,50 +22,92 @@
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   </svg>
+
   <header class="topbar">
     <div class="bar-inner">
-      <a class="brand" href="/" aria-label="Transfer Desk home"><span class="brand-mark"><svg aria-hidden="true"><use href="#layers"/></svg></span>Transfer Desk</a>
-      <span class="bar-separator"></span><span class="top-label">Operations</span>
-      <div class="top-right"><span class="environment"><i></i> Demo workspace</span></div>
+      <a class="brand" href="/" aria-label="Supply OS home"><span class="brand-mark"><svg aria-hidden="true"><use href="#layers"/></svg></span>Supply OS</a>
+      <nav class="top-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="/" aria-current="page">Supply</a>
+        <a class="nav-link" href="/review">ETA Update</a>
+      </nav>
+      <div class="top-right">
+        <label for="product" class="visually-hidden">Product</label>
+        <select id="product" class="sku-select" disabled></select>
+        <button id="open-inbox" class="button small" type="button"><svg aria-hidden="true"><use href="#inbox"/></svg>Supplier inbox</button>
+        <a class="nav-link ops-link" href="/ops">AI Ops</a>
+        <span id="inventory-status" class="sync-state">Connecting</span>
+      </div>
     </div>
   </header>
-  <main class="workspace desk-workspace">
-    <div class="intro">
-      <div><h1>Inventory workspace</h1><p>Monitor stock, inbound transfers, and projected shortages.</p></div>
-      <button id="open-inbox" class="button" type="button"><svg aria-hidden="true"><use href="#inbox"/></svg>Supplier inbox</button>
-    </div>
-    <section class="panel stock-overview" aria-labelledby="inventory-title">
-      <header class="panel-head"><h2 id="inventory-title"><svg aria-hidden="true"><use href="#layers"/></svg> Inventory</h2><div class="inventory-controls"><span id="inventory-status" class="sync-state">Connecting</span><label for="product" class="visually-hidden">Product</label><select id="product" disabled></select></div></header>
-      <div id="inventory" class="pad"><p class="empty-copy">Loading inventory…</p></div>
+
+  <main class="sc-shell">
+    <!-- Product title, segmented tabs & pill strip (SphereCast layout) -->
+    <section class="sc-header">
+      <div class="sc-title-row">
+        <h1 id="product-heading">Loading product…</h1>
+        <span id="product-sku" class="muted"></span>
+      </div>
+      <div class="sc-tabs" role="tablist" aria-label="Workspace sections">
+        <button type="button" class="sc-tab" role="tab" data-view="supply" aria-selected="true">Supply</button>
+        <button type="button" class="sc-tab" role="tab" data-view="warehousing" aria-selected="false">Warehousing</button>
+        <button type="button" class="sc-tab" role="tab" data-view="orders" aria-selected="false">Open orders</button>
+      </div>
+      <div class="sc-meta-row">
+        <div id="status-pills" class="sc-pills">
+          <span class="dot-pill"><i class="dot green"></i>Active</span>
+          <span class="dot-pill"><i class="dot green"></i>Replenishable</span>
+        </div>
+        <div class="sc-controls-right">
+          <span class="pill-chip">Daily</span>
+          <span id="forecast-window" class="pill-chip"></span>
+          <span id="eta-pill" class="pill-chip"></span>
+        </div>
+      </div>
     </section>
-    <div class="desk-layout">
-      <section class="panel forecast" aria-labelledby="forecast-title">
-        <header class="panel-head"><h2 id="forecast-title">Projected inventory</h2><span id="forecast-window" class="muted"></span></header>
-        <div id="forecast" class="pad"><p class="empty-copy">Loading forecast…</p></div>
-      </section>
-      <section class="panel" aria-labelledby="stock-title">
-        <header class="panel-head"><h2 id="stock-title">Stock by warehouse</h2></header>
-        <div id="warehouse-stock" class="pad"></div>
-      </section>
-    </div>
-    <section class="panel transfers-panel" aria-labelledby="orders-title">
-      <header class="panel-head"><h2 id="orders-title"><svg aria-hidden="true"><use href="#truck"/></svg> Open supply orders</h2></header>
-      <div class="pad supply-orders" id="supply-orders"><p class="empty-copy">Loading purchase and transfer orders…</p></div>
+
+    <!-- Full-bleed 5-column KPI strip -->
+    <section id="inventory" class="sc-kpi-strip" aria-label="Inventory summary">
+      <div class="sc-kpi"><span class="muted">Loading inventory…</span></div>
+    </section>
+
+    <!-- Supply view: Left threshold rail + Main gradient area chart -->
+    <section id="supply-stage" class="sc-stage" aria-label="Projected inventory">
+      <aside id="threshold-rail" class="sc-rail" aria-label="Planning parameters"></aside>
+      <div id="forecast" class="sc-chart-wrap"><p class="empty-copy">Loading forecast…</p></div>
+    </section>
+
+    <!-- Time-bucketed daily planning grid (Available / Demand / Supply / Shortage) -->
+    <section id="bucket-section" class="sc-buckets" aria-label="Daily planning table">
+      <div id="bucket-table"></div>
+    </section>
+
+    <!-- Warehousing view (visible on Warehousing tab, or compactly in rail on Supply) -->
+    <section id="warehousing-section" class="sc-section" aria-labelledby="stock-title" hidden>
+      <div class="sc-section-head"><h2 id="stock-title">Stock by warehouse</h2><span class="muted">Available = on hand minus reserved</span></div>
+      <div id="warehouse-stock" class="sc-warehouse-grid"></div>
+    </section>
+
+    <!-- Open supply orders (visible below Supply grid AND on Open orders tab so TO-1001 is immediately visible on approval) -->
+    <section id="orders-section" class="sc-section" aria-labelledby="orders-title">
+      <div class="sc-section-head"><h2 id="orders-title"><svg aria-hidden="true"><use href="#truck"/></svg> Open supply orders</h2><span class="muted">Live order ledger</span></div>
+      <div class="supply-orders" id="supply-orders"><p class="empty-copy">Loading purchase and transfer orders…</p></div>
     </section>
   </main>
-  <button id="open-agent" class="button primary agent-launcher" type="button" aria-controls="agent-popup" aria-expanded="false"> <svg aria-hidden="true"><use href="#chat"/></svg> Supply agent<span id="pending-count" hidden></span></button>
+
+  <button id="open-agent" class="button primary agent-launcher" type="button" aria-controls="agent-popup" aria-expanded="false"><svg aria-hidden="true"><use href="#chat"/></svg> Supply agent<span id="pending-count" hidden></span></button>
   <section class="panel chat-panel agent-popup" id="agent-popup" aria-labelledby="agent-title" hidden>
     <header class="panel-head"><h2 id="agent-title"><svg aria-hidden="true"><use href="#chat"/></svg> Supply agent</h2><div class="agent-controls"><button class="button small" type="button" id="new-chat">New chat</button><button class="button close-button" type="button" id="close-agent" aria-label="Close chat"><svg aria-hidden="true"><use href="#x"/></svg></button></div></header>
     <div id="conversation" class="conversation" aria-live="polite"></div>
     <div id="approvals" class="approvals" aria-live="polite" hidden></div>
     <form id="chat-form" class="chat-form">
       <label for="prompt" class="visually-hidden">Message the supply agent</label>
-      <div class="composer"><textarea id="prompt" rows="2" maxlength="4000" placeholder="Ask about inventory or a supplier update…" required></textarea>
+      <div class="composer"><textarea id="prompt" rows="2" maxlength="4000" placeholder="Ask about inventory, promotions, or a supplier update…" required></textarea>
         <button class="button primary send-button" type="submit" aria-label="Send message"><svg aria-hidden="true"><use href="#send"/></svg></button></div>
       <p class="error" id="chat-error" role="alert" hidden></p>
       <div id="chat-status" class="composer-footer" role="status">Actions wait for your approval.</div>
     </form>
   </section>
+
   <dialog id="inbox-dialog" aria-labelledby="inbox-title">
     <header class="panel-head"><h2 id="inbox-title"><svg aria-hidden="true"><use href="#inbox"/></svg> Supplier inbox</h2><form method="dialog"><button class="button close-button" aria-label="Close inbox"><svg aria-hidden="true"><use href="#x"/></svg></button></form></header>
     <div class="pad">

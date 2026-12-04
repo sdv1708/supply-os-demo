@@ -1,17 +1,19 @@
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Path
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import llm
 from .chat import read_thread, run_chat
 from .extraction import extractor_mode
 from .operations import (STALE_PROMOTION, ActionConflict, add_mail, approve_action, mailbox, outbox,
                          prepare_promotion_transfer, read_inventory)
+from .ops import export_feedback_jsonl, record_feedback, telemetry_summary
 from .store import ROOT, Store
 from .workflow import StaleProposal, approve, get_case, ingest
 
@@ -49,10 +51,22 @@ class InboxEmail(BaseModel):
     body: str = Field(min_length=1, max_length=12000)
 
 
+class FeedbackIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    ref_type: Literal['case', 'turn', 'scenario', 'action']
+    ref_id: str = Field(min_length=1, max_length=64)
+    verdict: Literal['good', 'wrong_po', 'wrong_date', 'bad_transfer', 'hallucination', 'other']
+    reason: str | None = Field(default=None, max_length=200)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
 ThreadId = Annotated[str, Path(pattern=r'^[a-f0-9]{32}$')]
 
 
 def create_app(path=None):
+    if path is None:
+        llm.load_dotenv(ROOT / '.env')
     store = Store(path or os.getenv('TRANSFER_DESK_DB') or ROOT / 'var' / 'desk.sqlite3')
 
     @asynccontextmanager
@@ -60,7 +74,7 @@ def create_app(path=None):
         store.setup()
         yield
 
-    app = FastAPI(title='Transfer Desk', lifespan=lifespan)
+    app = FastAPI(title='Supply OS', lifespan=lifespan)
     app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 
     @app.get('/', include_in_schema=False)
@@ -70,6 +84,23 @@ def create_app(path=None):
     @app.get('/review', include_in_schema=False)
     def review():
         return FileResponse(ROOT / 'static' / 'index.html')
+
+    @app.get('/ops', include_in_schema=False)
+    def ops_dashboard():
+        return FileResponse(ROOT / 'static' / 'ops.html')
+
+    @app.get('/ops/telemetry')
+    def ops_telemetry():
+        return telemetry_summary(store)
+
+    @app.post('/ops/feedback')
+    def ops_feedback(payload: FeedbackIn):
+        return record_feedback(store, ref_type=payload.ref_type, ref_id=payload.ref_id,
+                               verdict=payload.verdict, reason=payload.reason, notes=payload.notes)
+
+    @app.get('/ops/feedback.jsonl', include_in_schema=False)
+    def ops_feedback_export():
+        return PlainTextResponse(export_feedback_jsonl(store), media_type='application/x-ndjson')
 
     @app.get('/inventory')
     def inventory(sku: str | None = None):

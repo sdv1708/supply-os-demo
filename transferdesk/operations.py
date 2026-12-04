@@ -61,7 +61,11 @@ def inventory_snapshot(db, sku=None, *, projections=False):
         on_hand = location['opening'] - sum(row['quantity'] for row in outbound if row['dispatched_at'])
         reserved = sum(row['quantity'] for row in outbound if not row['dispatched_at'])
         inbound = sum(row['quantity'] for row in transfers if row['destination'] == location['id'] and row['dispatched_at'])
-        warehouses.append({**dict(location), 'on_hand': on_hand, 'reserved': reserved,
+        daily_demand = location.get('daily_demand')
+        if daily_demand is None:
+            row = db.execute('SELECT AVG(quantity) AS avg_d FROM demand WHERE warehouse = ?', (location['id'],)).fetchone()
+            daily_demand = int(round(row['avg_d'])) if row and row['avg_d'] is not None else 0
+        warehouses.append({**dict(location), 'daily_demand': daily_demand, 'on_hand': on_hand, 'reserved': reserved,
                            'available': on_hand - reserved, 'in_transit': inbound})
     inbound_pos = purchase_orders_for(db, selected_sku)
     result = {'plan': {**plan, 'sku': selected_sku, 'item_name': selected['name']}, 'catalog': catalog,
@@ -70,10 +74,28 @@ def inventory_snapshot(db, sku=None, *, projections=False):
     if projections and inbound_pos:
         purchase = inbound_pos[0]
         scenario = snapshot_for(db, purchase)
-        scenario['purchase_orders'] = [{**inbound, 'eta': inbound['expected_eta']} for inbound in inbound_pos]
-        eta = purchase['expected_eta']
-        result['projection'] = {'warehouses': project(scenario, eta), 'eta': eta, 'po': purchase['number'],
-                                'revised': eta != purchase['eta']}
+        has_supplier_eta = purchase['expected_eta'] != purchase['eta']
+        mitigated = any(row['po_line_id'] == purchase['id'] for row in transfers)
+        if has_supplier_eta and not mitigated:
+            # Keep main projection on current ERP baseline until approved; expose supplier ETA as a preview overlay.
+            scenario['purchase_orders'] = [dict(inbound) for inbound in inbound_pos]
+            preview_scenario = {**scenario, 'purchase_orders': [{**inbound, 'eta': inbound['expected_eta']} for inbound in inbound_pos]}
+            result['projection'] = {
+                'warehouses': project(scenario, purchase['eta']),
+                'eta': purchase['eta'],
+                'po': purchase['number'],
+                'revised': False,
+                'preview': {
+                    'warehouses': project(preview_scenario, purchase['expected_eta']),
+                    'eta': purchase['expected_eta'],
+                    'po': purchase['number'],
+                },
+            }
+        else:
+            scenario['purchase_orders'] = [{**inbound, 'eta': inbound['expected_eta']} for inbound in inbound_pos]
+            eta = purchase['expected_eta']
+            result['projection'] = {'warehouses': project(scenario, eta), 'eta': eta, 'po': purchase['number'],
+                                    'revised': has_supplier_eta, 'preview': None}
     return result
 
 

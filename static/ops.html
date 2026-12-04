@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Supply OS · AI Ops</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6d3f4' stroke-width='2'><path d='M12 2.7 22 8l-10 5.3L2 8l10-5.3zM2 12l10 5.3L22 12'/></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <style>
+    .ops-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .ops-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); margin: 0 0 10px; }
+    .ops-kpis div { padding: 12px 14px; }
+    .ops-kpis div + div { border-left: 1px solid var(--line); }
+    .ops-kpis dt { font-size: 12px; color: var(--muted); }
+    .ops-kpis dd { margin: 4px 0 0; font-size: 15px; font-weight: 560; color: var(--text); font-variant-numeric: tabular-nums; }
+    .ops-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .ops-table th, .ops-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .ops-table th.num, .ops-table td.num { text-align: right; }
+    .ops-table thead th { color: var(--muted); font-weight: 560; font-size: 12px; }
+    .ops-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
+    .ops-kv div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--subtle); }
+    .ops-kv dt { font-size: 12px; color: var(--muted); }
+    .ops-kv dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--text); }
+    .ops-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .ops-form .full { grid-column: 1 / -1; }
+    .ops-form input, .ops-form select { width: 100%; font: inherit; font-size: 13px; color: var(--text); background: var(--canvas); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; }
+    .ops-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    @media (max-width: 850px) { .ops-grid, .ops-form { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+  <script type="module" src="/static/ops.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="layers" viewBox="0 0 24 24"><path d="M12 2.7 22 8l-10 5.3L2 8l10-5.3zM2 12l10 5.3L22 12M2 16l10 5.3L22 16"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10zM9 12l2 2 4-4"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.6 6.4M3 12V6m0 6h6m3-5v5l3 2"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="bar-inner">
+      <a class="brand" href="/" aria-label="Supply OS home"><span class="brand-mark"><svg aria-hidden="true"><use href="#layers"/></svg></span>Supply OS</a>
+      <nav class="top-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="/">Supply</a>
+        <a class="nav-link" href="/review">ETA Update</a>
+      </nav>
+      <div class="top-right">
+        <span id="ops-mode" class="mode">Loading…</span>
+        <a class="nav-link ops-link" href="/ops" aria-current="page">AI Ops</a>
+        <span class="environment"><i></i> Telemetry</span>
+      </div>
+    </div>
+  </header>
+  <main class="workspace desk-workspace">
+    <div class="intro">
+      <div><h1>AI telemetry, guardrails &amp; feedback</h1><p>Model routing, latency/token metrics, safety blocks, and operator feedback export for regression evals.</p></div>
+      <div class="ops-actions">
+        <button id="refresh-ops" class="button small" type="button">Refresh</button>
+        <a class="button primary small" href="/ops/feedback.jsonl" download="feedback.jsonl">Download feedback.jsonl</a>
+      </div>
+    </div>
+
+    <section class="panel" style="margin-bottom:16px" aria-labelledby="kpi-title">
+      <header class="panel-head"><h2 id="kpi-title"><svg aria-hidden="true"><use href="#history"/></svg> Model call summary</h2><span id="ops-provider" class="muted"></span></header>
+      <div class="pad">
+        <dl id="ops-kpis" class="ops-kpis"></dl>
+        <p id="ops-routing" class="metric-note"></p>
+      </div>
+    </section>
+
+    <div class="ops-grid">
+      <section class="panel" aria-labelledby="guardrail-title">
+        <header class="panel-head"><h2 id="guardrail-title"><svg aria-hidden="true"><use href="#shield"/></svg> Guardrails &amp; ERP outcomes</h2></header>
+        <div class="pad"><dl id="ops-guardrails" class="ops-kv"></dl></div>
+      </section>
+
+      <section class="panel" aria-labelledby="model-title">
+        <header class="panel-head"><h2 id="model-title">Breakdown by model</h2></header>
+        <div class="pad" id="ops-models"><p class="empty-copy">No model calls recorded yet.</p></div>
+      </section>
+    </div>
+
+    <section class="panel" style="margin-bottom:16px" aria-labelledby="calls-title">
+      <header class="panel-head"><h2 id="calls-title">Recent LLM calls</h2></header>
+      <div class="pad" id="ops-calls"><p class="empty-copy">No live LLM calls recorded yet.</p></div>
+    </section>
+
+    <div class="ops-grid">
+      <section class="panel" aria-labelledby="feedback-form-title">
+        <header class="panel-head"><h2 id="feedback-form-title">Log operator feedback</h2></header>
+        <form id="feedback-form" class="pad ops-form">
+          <div>
+            <label for="fb-ref-type">Target type</label>
+            <select id="fb-ref-type" name="ref_type">
+              <option value="case">Case</option>
+              <option value="turn">Chat turn</option>
+              <option value="scenario">Promotion scenario</option>
+              <option value="action">Approval action</option>
+            </select>
+          </div>
+          <div>
+            <label for="fb-verdict">Verdict</label>
+            <select id="fb-verdict" name="verdict">
+              <option value="good">good</option>
+              <option value="wrong_po">wrong_po</option>
+              <option value="wrong_date">wrong_date</option>
+              <option value="bad_transfer">bad_transfer</option>
+              <option value="hallucination">hallucination</option>
+              <option value="other">other</option>
+            </select>
+          </div>
+          <div class="full">
+            <label for="fb-ref-id">Reference ID</label>
+            <input id="fb-ref-id" name="ref_id" required maxlength="64" placeholder="Case ID, turn ID, scenario ID, or note">
+          </div>
+          <div class="full">
+            <label for="fb-notes">Notes (optional)</label>
+            <input id="fb-notes" name="notes" maxlength="2000" placeholder="What should have happened?">
+          </div>
+          <div class="full ops-actions">
+            <button class="button primary small" type="submit">Save feedback</button>
+            <span id="fb-status" class="muted"></span>
+          </div>
+          <p id="fb-error" class="error full" hidden></p>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="feedback-list-title">
+        <header class="panel-head"><h2 id="feedback-list-title">Saved feedback (<span id="fb-count">0</span>)</h2></header>
+        <div class="pad" id="ops-feedback"><p class="empty-copy">No operator feedback logged yet.</p></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
