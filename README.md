@@ -1,6 +1,6 @@
 # Transfer Desk
 
-Turn a supplier delay email into a reviewable warehouse transfer. The workbench compares keeping the plan, moving stock now, and waiting until the shortage begins when that later move can still help. It shows how much demand each option leaves uncovered and its freight cost. Approval creates one mock ERP order and feeds its scheduled movements into future projections.
+Transfer Desk is a supply operations workspace. A dashboard reads current stock, reservations, and in-transit transfers from SQLite. Chat searches the supplier inbox, reads source messages, checks inventory and delay scenarios, and prepares actions for review. Approved dispatches post to the mock ERP and change inventory. Approved replies are written to the demo outbox.
 
 ## Run locally
 
@@ -13,14 +13,16 @@ Open [the local workspace](http://127.0.0.1:8000/). The app creates `var/desk.sq
 
 ### Live model
 
-Pass `OPENAI_API_KEY` in the server process environment to enable the live agent. `LLM_MODEL` defaults to `gpt-4.1-mini`. The model extracts the claim, calls `match_purchase_order` and `simulate_delay`, then calls `draft_transfer`, `keep_current_plan`, or `request_review` as appropriate. The app binds tool arguments to the current case and validates the selected option against the service and cost policy. Only the human approval endpoint writes a transfer. Live extraction sends the pasted message to OpenAI. With no key, **Local parser** mode uses conservative rules and calls the same planning functions from application code.
+Pass `OPENAI_API_KEY` in the server process environment to enable chat. `LLM_MODEL` defaults to `gpt-4.1-mini`. The configured model receives the conversation and evidence retrieved for the request. The dashboard and inbox are usable without a model key. The legacy email analyzer remains available from **Supplier inbox → Manual email review**, with local parsing available without a key.
+
+The workspace defaults to a seeded supplier mailbox, a mock ERP, and a local outbox. It reads live changes to those local records. A real warehouse or email system would require a connector.
 
 ### Demo
 
-1. Load the example and analyze it. The arrival moves from Dec 6 to Dec 13. The receiving warehouse misses 90 units of on-time demand without a transfer.
-2. Approve the 90-unit transfer. The decision shows the mock ERP ID, and the run trace records the write.
-3. Paste a separate follow-up such as `Confirming that purchase order 2724 is scheduled to arrive on 13 December 2026.` The existing transfer already covers the delay.
-4. Try `Our shipment may be delayed until next Friday.` The case goes to review.
+1. Click **Check a supplier delay**. The agent finds the latest PO 2724 email, cites it, and can draft a 90-unit dispatch. Until approval, inventory stays unchanged.
+2. Click **Approve dispatch**. The West Coast warehouse loses 90 on-hand units and the East Coast warehouse gains 90 units in transit.
+3. In the same conversation ask **“Can you reply to that email confirming we received the update?”**. Check the recipient and copy, then click **Approve send**. The receipt appears in **Supplier inbox → Demo outbox**.
+4. Ask **“Now what does inventory look like?”** to check the updated state. Tool timing and outcomes are available under **Activity**.
 
 ## Verification
 
@@ -28,4 +30,4 @@ Pass `OPENAI_API_KEY` in the server process environment to enable the live agent
 python -m unittest discover -s checks -v
 ```
 
-The checks run with temporary databases and local or simulated provider responses. They cover option comparison, model-issued tools, invalid references, review, stale proposals, idempotent approval, and how approved movements change the next plan. [Read the design decisions in SPEC.md](SPEC.md).
+The checks run with temporary databases and local or simulated provider responses. They cover mail retrieval, contextual follow-ups, inventory changes after dispatch, idempotent approvals, and the transfer simulation. [Read the design decisions in SPEC.md](SPEC.md).

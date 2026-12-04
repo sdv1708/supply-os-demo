@@ -1,0 +1,5 @@
+[
+  {"id":"mail-2724-delay","sender":"maya@summitnutrition.example","subject":"PO 2724 · revised delivery","received_at":"2026-12-03T19:22:00Z","body":"Hi,\n\nOur carrier missed the appointment for PO 2724. PO 2724 will now arrive on December 13, 2026. Can you confirm you received this update?\n\nThanks,\nMaya"},
+  {"id":"mail-2724-confirm","sender":"maya@summitnutrition.example","subject":"PO 2724 · original confirmation","received_at":"2026-12-01T15:16:00Z","body":"Hi,\n\nWe confirmed the initial booking. PO 2724 is scheduled to arrive December 6, 2026.\n\nMaya"},
+  {"id":"mail-invoice","sender":"billing@summitnutrition.example","subject":"November invoice copy","received_at":"2026-12-02T17:45:00Z","body":"Hi, could you send a copy of your November invoice for reconciliation? Thanks."}
+]

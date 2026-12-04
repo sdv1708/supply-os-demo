@@ -82,8 +82,8 @@ def save_plan(store, case_id, snapshot, result, trace, *, review_note=None):
     return case_id
 
 
-def plan_case(store, case_id, claim, trace):
-    agent = TransferAgent(case_id, claim) if extractor_mode() != 'local rules' else None
+def plan_case(store, case_id, claim, trace, *, use_agent=True):
+    agent = TransferAgent(case_id, claim) if use_agent and extractor_mode() != 'local rules' else None
     started, details = perf_counter(), {'actor': 'backend'}
     try:
         if agent:
@@ -144,7 +144,7 @@ def plan_case(store, case_id, claim, trace):
     return save_plan(store, case_id, snapshot, result, trace)
 
 
-def ingest(store, body, source_id):
+def ingest(store, body, source_id, *, use_agent=True):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         existing = db.execute('SELECT cases.id, messages.body FROM cases JOIN messages ON messages.id = cases.message_id WHERE source_id = ?',
@@ -171,7 +171,7 @@ def ingest(store, body, source_id):
     if claim.intent != 'eta_update':
         return finish(store, case_id, claim.intent, claim.reason, trace)
 
-    return plan_case(store, case_id, claim, trace)
+    return plan_case(store, case_id, claim, trace, use_agent=use_agent)
 
 
 def finish(store, case_id, status, note, trace):
@@ -181,33 +181,37 @@ def finish(store, case_id, status, note, trace):
 
 
 def approve(store, proposal_id, revision):
-    started = perf_counter()
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        proposal = db.execute('SELECT * FROM proposals WHERE id = ?', (proposal_id,)).fetchone()
-        if not proposal:
-            raise LookupError('Proposal not found.')
-        if revision != proposal['revision']:
-            raise StaleProposal('The reviewed proposal revision is no longer current.')
-        existing = db.execute('SELECT * FROM transfers WHERE proposal_id = ?', (proposal_id,)).fetchone()
-        if existing:
-            return dict(existing)
-        version = db.execute('SELECT version FROM plan').fetchone()['version']
-        if version != proposal['plan_version']:
-            raise StaleProposal('The plan changed after this proposal was calculated. Analyze the email again.')
+        return schedule_transfer(db, proposal_id, revision)
 
-        draft = json.loads(proposal['draft'])
-        order_id = f'TO-{1001 + db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]}'
-        db.execute('''INSERT INTO transfers (id, proposal_id, po_line_id, sku, source, destination, quantity, ship_date, arrival_date)
-                   VALUES (:id, :proposal_id, :po_line_id, :sku, :source, :destination, :quantity, :ship_date, :arrival_date)''',
-                   {**draft, 'id': order_id, 'proposal_id': proposal_id})
-        case = db.execute('SELECT trace FROM cases WHERE id = ?', (proposal['case_id'],)).fetchone()
-        trace = json.loads(case['trace'])
-        add_trace(trace, 'Approval and ERP write', 'applied', started, order_id=order_id)
-        db.execute("UPDATE cases SET status = 'applied', note = ?, trace = ? WHERE id = ?",
-                   (f'{order_id} is scheduled in the mock ERP.', json.dumps(trace), proposal['case_id']))
-        db.execute('UPDATE plan SET version = version + 1 WHERE id = 1')
-        return dict(db.execute('SELECT * FROM transfers WHERE id = ?', (order_id,)).fetchone())
+
+def schedule_transfer(db, proposal_id, revision):
+    started = perf_counter()
+    proposal = db.execute('SELECT * FROM proposals WHERE id = ?', (proposal_id,)).fetchone()
+    if not proposal:
+        raise LookupError('Proposal not found.')
+    if revision != proposal['revision']:
+        raise StaleProposal('The reviewed proposal revision is no longer current.')
+    existing = db.execute('SELECT * FROM transfers WHERE proposal_id = ?', (proposal_id,)).fetchone()
+    if existing:
+        return dict(existing)
+    version = db.execute('SELECT version FROM plan').fetchone()['version']
+    if version != proposal['plan_version']:
+        raise StaleProposal('The plan changed after this proposal was calculated. Analyze the email again.')
+
+    draft = json.loads(proposal['draft'])
+    order_id = f'TO-{1001 + db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]}'
+    db.execute('''INSERT INTO transfers (id, proposal_id, po_line_id, sku, source, destination, quantity, ship_date, arrival_date)
+               VALUES (:id, :proposal_id, :po_line_id, :sku, :source, :destination, :quantity, :ship_date, :arrival_date)''',
+               {**draft, 'id': order_id, 'proposal_id': proposal_id})
+    case = db.execute('SELECT trace FROM cases WHERE id = ?', (proposal['case_id'],)).fetchone()
+    trace = json.loads(case['trace'])
+    add_trace(trace, 'Approval and ERP write', 'applied', started, order_id=order_id)
+    db.execute("UPDATE cases SET status = 'applied', note = ?, trace = ? WHERE id = ?",
+               (f'{order_id} is scheduled in the mock ERP.', json.dumps(trace), proposal['case_id']))
+    db.execute('UPDATE plan SET version = version + 1 WHERE id = 1')
+    return dict(db.execute('SELECT * FROM transfers WHERE id = ?', (order_id,)).fetchone())
 
 
 def get_case(store, case_id):

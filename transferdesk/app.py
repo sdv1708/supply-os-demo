@@ -1,13 +1,16 @@
 import os
 from contextlib import asynccontextmanager
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .chat import read_thread, run_chat
 from .extraction import extractor_mode
+from .operations import ActionConflict, add_mail, approve_action, mailbox, outbox, read_inventory
 from .store import ROOT, Store
 from .workflow import StaleProposal, approve, get_case, ingest
 
@@ -29,6 +32,24 @@ class Approval(BaseModel):
     revision: int = Field(ge=1)
 
 
+class ChatTurn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    turn_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class InboxEmail(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    sender: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$')
+    subject: str = Field(min_length=1, max_length=140, pattern=r'^[^\r\n]+$')
+    body: str = Field(min_length=1, max_length=12000)
+
+
+ThreadId = Annotated[str, Path(pattern=r'^[a-f0-9]{32}$')]
+
+
 def create_app(path=None):
     store = Store(path or os.getenv('TRANSFER_DESK_DB') or ROOT / 'var' / 'desk.sqlite3')
 
@@ -41,8 +62,49 @@ def create_app(path=None):
     app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 
     @app.get('/', include_in_schema=False)
-    def index():
+    def index(case: str | None = None):
+        return FileResponse(ROOT / 'static' / ('index.html' if case else 'workspace.html'))
+
+    @app.get('/review', include_in_schema=False)
+    def review():
         return FileResponse(ROOT / 'static' / 'index.html')
+
+    @app.get('/inventory')
+    def inventory():
+        return {**read_inventory(store), 'mode': extractor_mode()}
+
+    @app.get('/mailbox')
+    def get_mailbox():
+        return {'inbox': mailbox(store), 'outbox': outbox(store)}
+
+    @app.post('/mailbox')
+    def import_email(payload: InboxEmail):
+        return add_mail(store, payload.sender, payload.subject, payload.body)
+
+    @app.get('/chat/{thread_id}')
+    def chat_history(thread_id: ThreadId):
+        return read_thread(store, thread_id)
+
+    @app.get('/chat/{thread_id}/activity')
+    def chat_activity(thread_id: ThreadId):
+        state = read_thread(store, thread_id, with_activity=True)
+        return {'turns': [{'id': turn['id'], 'activity': turn['activity']} for turn in state['turns']]}
+
+    @app.post('/chat/{thread_id}/turns')
+    def chat_turn(thread_id: ThreadId, payload: ChatTurn):
+        try:
+            return run_chat(store, thread_id, payload.turn_id, payload.message)
+        except ActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post('/chat/{thread_id}/actions/{action_id}/approve')
+    def confirm_action(thread_id: ThreadId, action_id: str):
+        try:
+            return approve_action(store, thread_id, action_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get('/desk')
     def desk():

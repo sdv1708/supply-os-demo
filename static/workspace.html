@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Transfer Desk · Inventory workspace</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <script type="module" src="/static/workspace.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="layers" viewBox="0 0 24 24"><path d="M12 2.7 22 8l-10 5.3L2 8l10-5.3zM2 12l10 5.3L22 12M2 16l10 5.3L22 16"/></symbol>
+    <symbol id="inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-7z"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M21 15a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4 20-7zM22 2 11 13"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10zM9 12l2 2 4-4"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zm0 0v7h7M8 13h8m-8 4h8"/></symbol>
+    <symbol id="truck" viewBox="0 0 24 24"><path d="M2 7h13v12H2zM15 11h4l3 3v5h-7M2 19H1"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="bar-inner">
+      <a class="brand" href="/" aria-label="Transfer Desk home"><span class="brand-mark"><svg aria-hidden="true"><use href="#layers"/></svg></span>Transfer Desk</a>
+      <span class="bar-separator"></span><span class="top-label">Operations</span>
+      <div class="top-right"><span class="environment"><i></i> Demo workspace</span></div>
+    </div>
+  </header>
+  <main class="workspace desk-workspace">
+    <div class="intro">
+      <div><h1>Inventory workspace</h1><p>Check stock, investigate supplier updates, and approve the next move.</p></div>
+      <button id="open-inbox" class="button" type="button"><svg aria-hidden="true"><use href="#inbox"/></svg>Supplier inbox</button>
+    </div>
+    <div class="desk-layout">
+      <div class="stack">
+        <section class="panel" aria-labelledby="inventory-title">
+          <header class="panel-head"><h2 id="inventory-title"><svg aria-hidden="true"><use href="#layers"/></svg> Inventory</h2><span id="inventory-status" class="sync-state">Connecting</span></header>
+          <div id="inventory" class="pad"><p class="empty-copy">Loading inventory…</p></div>
+        </section>
+        <section class="panel" aria-labelledby="transfer-title">
+          <header class="panel-head"><h2 id="transfer-title"><svg aria-hidden="true"><use href="#truck"/></svg> Transfers</h2></header>
+          <div class="pad" id="transfers"><p class="empty-copy">No transfers yet.</p></div>
+        </section>
+      </div>
+      <section class="panel chat-panel" aria-labelledby="agent-title">
+        <header class="panel-head"><h2 id="agent-title"><svg aria-hidden="true"><use href="#chat"/></svg> Supply agent</h2><button class="button small" type="button" id="new-chat">New chat</button></header>
+        <div id="conversation" class="conversation" aria-live="polite"></div>
+        <div id="approvals" class="approvals" aria-live="polite" hidden></div>
+        <form id="chat-form" class="chat-form">
+          <label for="prompt" class="visually-hidden">Message the supply agent</label>
+          <div class="composer"><textarea id="prompt" rows="2" maxlength="4000" placeholder="Ask about inventory or a supplier update…" required></textarea>
+            <button class="button primary send-button" type="submit" aria-label="Send message"><svg aria-hidden="true"><use href="#send"/></svg></button></div>
+          <p class="error" id="chat-error" role="alert" hidden></p>
+          <div class="composer-footer"><span>Actions wait for your approval.</span><button type="button" class="quiet-link" id="open-activity">Activity</button></div>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog id="inbox-dialog" aria-labelledby="inbox-title">
+    <header class="panel-head"><h2 id="inbox-title"><svg aria-hidden="true"><use href="#inbox"/></svg> Supplier inbox</h2><form method="dialog"><button class="button close-button" aria-label="Close inbox"><svg aria-hidden="true"><use href="#x"/></svg></button></form></header>
+    <div class="pad">
+      <nav class="inbox-tabs" aria-label="Mail views"><button type="button" class="button small inbox-tab" data-folder="inbox" aria-pressed="true">Inbox</button><button type="button" class="button small inbox-tab" data-folder="outbox" aria-pressed="false">Demo outbox</button></nav>
+      <div id="mail-list"></div><div id="mail-detail" hidden></div>
+      <details id="mail-import" class="inbox-add"><summary>Add a supplier email</summary>
+        <form id="mail-form"><label>From <input name="sender" type="email" maxlength="254" required></label><label>Subject <input name="subject" maxlength="140" required></label><label>Message <textarea name="body" rows="3" maxlength="12000" required></textarea></label><button class="button" type="submit">Add to inbox</button></form>
+      </details>
+      <p class="error" id="mail-error" role="alert" hidden></p>
+      <a href="/review" class="quiet-link" id="manual-review">Manual email review</a>
+    </div>
+  </dialog>
+  <dialog id="activity-dialog" aria-labelledby="activity-title">
+    <header class="panel-head"><h2 id="activity-title">Agent activity</h2><form method="dialog"><button class="button close-button" aria-label="Close activity"><svg aria-hidden="true"><use href="#x"/></svg></button></form></header>
+    <div class="pad" id="activity"></div>
+  </dialog>
+</body>
+</html>

@@ -28,6 +28,21 @@ CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, proposal_id TEXT NOT 
   po_line_id TEXT NOT NULL REFERENCES purchase_orders(id), sku TEXT NOT NULL, source TEXT NOT NULL REFERENCES warehouses(id),
   destination TEXT NOT NULL REFERENCES warehouses(id), quantity INTEGER NOT NULL CHECK (quantity > 0),
   ship_date TEXT NOT NULL, arrival_date TEXT NOT NULL, approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS dispatches (transfer_id TEXT PRIMARY KEY REFERENCES transfers(id),
+  dispatched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS supplier_mail (id TEXT PRIMARY KEY, sender TEXT NOT NULL, subject TEXT NOT NULL,
+  body TEXT NOT NULL, received_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS chat_turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES chat_threads(id),
+  message TEXT NOT NULL, reply TEXT, status TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]',
+  references_json TEXT NOT NULL DEFAULT '{}', activity TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS chat_turns_thread ON chat_turns(thread_id);
+CREATE TABLE IF NOT EXISTS chat_actions (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES chat_threads(id),
+  kind TEXT NOT NULL, action_key TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', receipt TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (thread_id, action_key));
+CREATE TABLE IF NOT EXISTS supplier_outbox (id TEXT PRIMARY KEY, action_id TEXT NOT NULL UNIQUE REFERENCES chat_actions(id),
+  message_id TEXT NOT NULL REFERENCES supplier_mail(id), recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 """
 
 
@@ -49,6 +64,8 @@ class Store:
             db.execute('PRAGMA journal_mode = WAL')
             db.executescript(SCHEMA)
             db.execute('BEGIN IMMEDIATE')
+            mailbox = json.loads((ROOT / 'fixtures' / 'mailbox.json').read_text(encoding='utf-8'))
+            db.executemany('INSERT OR IGNORE INTO supplier_mail VALUES (:id, :sender, :subject, :body, :received_at)', mailbox)
             if db.execute('SELECT id FROM plan').fetchone():
                 return
             values = json.loads((ROOT / 'fixtures' / 'plan.json').read_text(encoding='utf-8'))

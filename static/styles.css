@@ -119,6 +119,8 @@ textarea::placeholder { color: var(--muted); }
 .draft-facts dt { color: var(--muted); font-size: 12px; }
 .draft-facts dd { margin: 4px 0 0; color: var(--text); font-size: 13px; font-weight: 600; }
 .trace { padding: 7px 17px; }
+.review-activity summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.review-activity:not([open]) summary { border-bottom: none; }
 .trace-empty { padding: 9px 0; }
 .trace-step { display: flex; align-items: center; gap: 9px; padding: 9px 0; color: var(--secondary); font-size: 13px; }
 .trace-step + .trace-step { border-top: 1px solid var(--line); }

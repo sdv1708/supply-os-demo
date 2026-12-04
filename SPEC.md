@@ -1,5 +1,21 @@
 # Transfer Desk v1
 
+## Workspace extension
+
+The dashboard reads opening stock, reserved units, and dispatched movements from SQLite. A dispatch decreases on-hand stock at the source and creates an inbound in-transit quantity at the destination. A scheduled transfer reserves its source quantity. The workspace reads the latest store state after approval and periodically while open. Destination receipts and real ERP synchronization are outside the demo workflow.
+
+Chat persists its conversation and the IDs of retrieved evidence and tool results. The planner can ask about previously retrieved mail in a follow-up or ask the agent to look up current inventory. The agent searches the seeded or manually imported supplier mailbox, opens retrieved emails, and reuses the existing transfer simulator. Source emails are linked from responses. Technical tool activity is in a separate view. Manual email analysis remains secondary to chat and is accessible through the inbox.
+
+`draft_dispatch` and `draft_supplier_reply` create durable approval requests. A dispatch request binds a reviewed transfer or scenario to the current plan. An email reply binds the reviewed body and subject to the sender of a retrieved email. Approval is an explicit browser action. The SQLite transaction validates the request and applies the dispatch or writes one email into the demo outbox. A retry returns the saved receipt. Chat interacts with the demo records through these tools. External ERP and mail delivery need a connector and credentials.
+
+| Workspace API | Behavior |
+| --- | --- |
+| `GET /inventory` | Current stock by warehouse, outstanding purchase orders and transfers, and the planning version. |
+| `GET /mailbox` / `POST /mailbox` | Read the supplier inbox and demo outbox, or import an email for retrieval. |
+| `GET /chat/{thread_id}` / `POST /chat/{thread_id}/turns` | Reopen the thread or submit a new turn with a stable request ID. |
+| `POST /chat/{thread_id}/actions/{action_id}/approve` | Apply exactly the visible draft and return its receipt. |
+| `GET /chat/{thread_id}/activity` | Read technical tool activity separately from the conversation. |
+
 ## Outcome
 
 A planner can paste a previously unseen supplier email, see how the revised purchase-order ETA changes projected fulfillment, and approve a warehouse transfer that mitigates the gap. The screen connects the supplier's words, the affected PO line, the estimated benefit, and the resulting mock ERP order. The revised ETA is an assumption in the scenario. The transfer is the only operational write in this release.
