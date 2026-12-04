@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .planning import project
+from .store import snapshot_for, stock_locations
 from .workflow import StaleProposal, schedule_transfer
 
 
@@ -11,27 +13,45 @@ class ActionConflict(Exception):
     pass
 
 
-def inventory_snapshot(db):
+def inventory_snapshot(db, sku=None, *, projections=False):
     plan = dict(db.execute('SELECT as_of, through, version, sku, item_name FROM plan').fetchone())
+    catalog = [{'sku': plan['sku'], 'name': plan['item_name']},
+               *(dict(row) for row in db.execute('SELECT * FROM catalog ORDER BY name'))]
+    selected = next((product for product in catalog if product['sku'] == (sku or plan['sku']).upper()), None)
+    if not selected:
+        raise LookupError('Product was not found in inventory.')
+    selected_sku = selected['sku']
     transfers = [dict(row) for row in db.execute('''SELECT transfers.*, dispatches.dispatched_at FROM transfers
-                 LEFT JOIN dispatches ON transfer_id = transfers.id ORDER BY transfers.id DESC''')]
+                 LEFT JOIN dispatches ON transfer_id = transfers.id WHERE sku = ? ORDER BY transfers.id DESC''', (selected_sku,))]
     warehouses = []
-    for location in db.execute('SELECT * FROM warehouses ORDER BY id'):
+    for location in stock_locations(db, selected_sku, plan['sku']):
         outbound = [row for row in transfers if row['source'] == location['id']]
         on_hand = location['opening'] - sum(row['quantity'] for row in outbound if row['dispatched_at'])
         reserved = sum(row['quantity'] for row in outbound if not row['dispatched_at'])
         inbound = sum(row['quantity'] for row in transfers if row['destination'] == location['id'] and row['dispatched_at'])
         warehouses.append({**dict(location), 'on_hand': on_hand, 'reserved': reserved,
                            'available': on_hand - reserved, 'in_transit': inbound})
-    inbound_pos = [dict(row) for row in db.execute('SELECT * FROM purchase_orders ORDER BY eta')]
-    return {'plan': plan, 'warehouses': warehouses, 'transfers': transfers, 'purchase_orders': inbound_pos,
-            'refreshed_at': datetime.now(UTC).isoformat()}
+    inbound_pos = [dict(row) for row in db.execute('SELECT * FROM purchase_orders WHERE sku = ? ORDER BY eta', (selected_sku,))]
+    result = {'plan': {**plan, 'sku': selected_sku, 'item_name': selected['name']}, 'catalog': catalog,
+              'warehouses': warehouses, 'transfers': transfers, 'purchase_orders': inbound_pos,
+              'refreshed_at': datetime.now(UTC).isoformat()}
+    if projections and inbound_pos:
+        purchase = inbound_pos[0]
+        scenario = snapshot_for(db, purchase)
+        scenario['purchase_orders'] = inbound_pos
+        update = db.execute('''SELECT json_extract(cases.claim, '$.new_eta') AS eta FROM cases JOIN matches ON matches.case_id = cases.id
+                  WHERE json_extract(matches.snapshot, '$.purchase_order.id') = ?
+                  AND json_extract(cases.claim, '$.intent') = 'eta_update' ORDER BY cases.rowid DESC LIMIT 1''', (purchase['id'],)).fetchone()
+        eta = update['eta'] if update and update['eta'] else purchase['eta']
+        result['projection'] = {'warehouses': project(scenario, eta), 'eta': eta, 'po': purchase['number'],
+                                'revised': eta != purchase['eta']}
+    return result
 
 
-def read_inventory(store):
+def read_inventory(store, sku=None, *, projections=False):
     with store.connect() as db:
         db.execute('BEGIN')
-        return inventory_snapshot(db)
+        return inventory_snapshot(db, sku, projections=projections)
 
 
 def mailbox(store, query=None):
@@ -137,7 +157,7 @@ def apply_dispatch(db, payload):
         raise ActionConflict('The inventory plan changed. Ask the agent to prepare a fresh dispatch.')
     if not transfer:
         transfer = schedule_transfer(db, payload['proposal_id'], payload['revision'])
-    warehouse = next(row for row in inventory_snapshot(db)['warehouses'] if row['id'] == transfer['source'])
+    warehouse = next(row for row in inventory_snapshot(db, transfer['sku'])['warehouses'] if row['id'] == transfer['source'])
     if (transfer['ship_date'] != plan['as_of'] or warehouse['on_hand'] < transfer['quantity']
             or warehouse['available'] < warehouse['floor']):
         raise ActionConflict('The dispatch would violate the current stock or safety-floor constraints.')

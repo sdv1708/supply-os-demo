@@ -1,6 +1,6 @@
 # Transfer Desk
 
-Transfer Desk is a supply operations workspace. A dashboard reads current stock, reservations, and in-transit transfers from SQLite. Chat searches the supplier inbox, reads source messages, checks inventory and delay scenarios, and prepares actions for review. Approved dispatches post to the mock ERP and change inventory. Approved replies are written to the demo outbox.
+Transfer Desk is a supply operations workspace. A dashboard reads current stock, reservations, and in-transit transfers from SQLite, and plots projected inventory for four sample SKUs. The **Supply agent** opens in a floating chat panel. It searches the supplier inbox, reads source messages, checks inventory and delay scenarios, and prepares actions for review. Approved dispatches post to the mock ERP and change inventory. Approved replies are written to the demo outbox.
 
 ## Run locally
 
@@ -19,10 +19,10 @@ The workspace defaults to a seeded supplier mailbox, a mock ERP, and a local out
 
 ### Demo
 
-1. Click **Check a supplier delay**. The agent finds the latest PO 2724 email, cites it, and can draft a 90-unit dispatch. Until approval, inventory stays unchanged.
-2. Click **Approve dispatch**. The West Coast warehouse loses 90 on-hand units and the East Coast warehouse gains 90 units in transit.
+1. Open **Supply agent**, then click **Check a supplier delay**. The agent finds the latest PO 2724 email, cites it, and can draft a 90-unit dispatch. Until approval, inventory stays unchanged.
+2. Click **Approve dispatch**. The West Coast warehouse loses 90 on-hand units and the East Coast warehouse gains 90 units in transit. A previously reserved transfer already reduced Available, so dispatch clears the reservation and leaves Available steady.
 3. In the same conversation ask **“Can you reply to that email confirming we received the update?”**. Check the recipient and copy, then click **Approve send**. The receipt appears in **Supplier inbox → Demo outbox**.
-4. Ask **“Now what does inventory look like?”** to check the updated state. Tool timing and outcomes are available under **Activity**.
+4. Ask **“Now what does inventory look like?”** to check the updated state. Select another product to inspect its forecast and warehouse balances. Tool timing remains available through the diagnostic API.
 
 ## Verification
 

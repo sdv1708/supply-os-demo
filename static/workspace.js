@@ -18,6 +18,8 @@ let thread = localStorage.getItem('transfer-desk-thread') || id();
 localStorage.setItem('transfer-desk-thread', thread);
 let sending = false;
 let inventory;
+let selectedSku = '';
+let inventoryRequest = 0;
 let conversation = { turns: [], actions: [] };
 let mail = { inbox: [], outbox: [] };
 let folder = 'inbox';
@@ -42,39 +44,79 @@ function warehouseName(code) {
   return inventory?.warehouses.find((item) => item.id === code)?.name || code;
 }
 
+function warehouseBars(warehouses) {
+  const scale = Math.max(1, ...warehouses.map((row) => row.on_hand + row.in_transit));
+  return warehouses.map((row) => {
+    const parts = [['Available', row.available, '#b6d3f4'], ['Reserved', row.reserved, '#809dc7'], ['In transit', row.in_transit, '#f3cc91']];
+    const legend = parts.map(([label, value, color]) => `<span><i style="--series:${color}"></i>${number.format(value)} ${label.toLowerCase()}</span>`).join('');
+    const bars = parts.filter(([, value]) => value > 0).map(([, value, color]) => `<span class="stock-segment" style="width:${value / scale * 100}%;--series:${color}"></span>`).join('');
+    return `<div class="stock-bar"><header><strong>${escape(row.name)}</strong><span class="muted">${number.format(row.on_hand)} on hand</span></header><div class="stock-rail" aria-hidden="true">${bars}</div><p class="stock-detail">${legend}</p></div>`;
+  }).join('');
+}
+
+function projectionChart(data) {
+  if (!data.projection) return '<p class="empty-copy">A purchase plan is needed for an inventory projection.</p>';
+  const rows = data.warehouses.map((warehouse, index) => ({
+    label: warehouse.name, days: data.projection.warehouses[warehouse.id] ?? [], color: ['#b6d3f4', '#76d77c'][index % 2],
+  })).filter((warehouse) => warehouse.days.length);
+  if (!rows.length) return '<p class="empty-copy">No projected balances for this item.</p>';
+  const days = rows[0].days;
+  const peak = Math.max(1, ...rows.flatMap((row) => row.days.map((day) => day.stock)));
+  const max = Math.ceil(peak / 100) * 100;
+  const x = (index) => 40 + index / Math.max(days.length - 1, 1) * 572;
+  const y = (value) => 164 - value / max * 151;
+  const grid = Array.from({ length: 5 }, (_, index) => max * index / 4).map((value) =>
+    `<path class="chart-grid" d="M40 ${y(value)}H612"/><text class="chart-label" x="33" y="${y(value) + 3}" text-anchor="end">${number.format(value)}</text>`).join('');
+  const tickIndexes = [...new Set(Array.from({ length: 5 }, (_, index) => Math.round((days.length - 1) * index / 4)))];
+  const ticks = tickIndexes.map((index) => `<text class="chart-label" x="${x(index)}" y="182" text-anchor="${index === 0 ? 'start' : index === days.length - 1 ? 'end' : 'middle'}">${escape(shortDate(days[index].date))}</text>`).join('');
+  const lines = rows.map((row) => `<polyline class="chart-line" stroke="${row.color}" points="${row.days.map((day, index) => `${x(index)},${y(day.stock)}`).join(' ')}"/>`).join('');
+  const gaps = rows.flatMap((row) => row.days.flatMap((day, index) => day.unmet ? [`<circle cx="${x(index)}" cy="${y(day.stock)}" r="3.6" fill="#f3cc91"><title>${escape(row.label)} · ${escape(shortDate(day.date))} · ${number.format(day.unmet)} units short</title></circle>`] : [])).join('');
+  const legend = rows.map((row) => `<span><i style="--series:${row.color}"></i>${escape(row.label)}</span>`).join('') + (gaps ? '<span><i style="--series:#f3cc91"></i>Shortage</span>' : '');
+  const eta = `${data.projection.revised ? 'Supplier ETA' : 'PO arrival'} · ${shortDate(data.projection.eta)}`;
+  return `<figure class="forecast-figure"><svg viewBox="0 0 630 190" role="img" aria-label="Projected end-of-day stock in units for each warehouse">${grid}${ticks}${lines}${gaps}</svg><figcaption><div class="legend">${legend}</div><span class="metric-note">${escape(eta)}</span></figcaption></figure>`;
+}
+
 function updateInventory(data) {
   inventory = data;
-  const { warehouses, plan, transfers } = data;
-  const fields = [['On hand', 'on_hand'], ['Available', 'available'], ['In transit', 'in_transit']];
+  const { warehouses, plan, transfers, catalog } = data;
+  const selector = $('#product');
+  if (selector.options.length !== catalog.length) {
+    selector.innerHTML = catalog.map((item) => `<option value="${escape(item.sku)}">${escape(item.name)}</option>`).join('');
+  }
+  selector.value = plan.sku;
+  selector.disabled = false;
+  const fields = [['On hand', 'on_hand'], ['Available', 'available'], ['Reserved', 'reserved'], ['In transit', 'in_transit']];
   const totals = fields.map(([label, field]) => `<div><dt>${label}</dt><dd>${number.format(warehouses.reduce((sum, row) => sum + row[field], 0))}</dd></div>`);
   $('#inventory-status').textContent = 'Live';
   $('#inventory-status').classList.remove('reconnect');
-  $('#inventory').innerHTML = `
-    <div class="inventory-item"><h3>${escape(plan.item_name)}</h3><span class="muted">${escape(plan.sku)}</span></div>
-    <dl class="stock-metrics">${totals.join('')}</dl>
-    <table class="stock-table"><thead><tr><th scope="col">Warehouse</th><th scope="col">On hand</th><th scope="col">Reserved</th><th scope="col">In transit</th></tr></thead>
-    <tbody>${warehouses.map((row) => `<tr><th scope="row">${escape(row.name)}<span class="location-code">${escape(row.id)}</span></th><td>${number.format(row.on_hand)}</td><td>${number.format(row.reserved)}</td><td>${number.format(row.in_transit)}</td></tr>`).join('')}</tbody></table>`;
+  $('#inventory').innerHTML = `<dl class="stock-metrics">${totals.join('')}</dl><p class="metric-note">Available = on hand minus reserved. In-transit stock is counted separately.</p>`;
+  $('#warehouse-stock').innerHTML = warehouseBars(warehouses);
+  $('#forecast-window').textContent = `${shortDate(plan.as_of)}–${shortDate(plan.through)}`;
+  $('#forecast').innerHTML = projectionChart(data);
   $('#transfers').innerHTML = transfers.length ? transfers.map((transfer) => `<div class="transfer-item"><div><p><strong>${escape(transfer.id)}</strong> · ${number.format(transfer.quantity)} units</p><p class="context">${escape(warehouseName(transfer.source))} to ${escape(warehouseName(transfer.destination))} · arrives ${escape(shortDate(transfer.arrival_date))}</p></div><span class="status ${transfer.dispatched_at ? 'good' : ''}">${transfer.dispatched_at ? 'In transit' : 'Scheduled'}</span></div>`).join('')
     : '<p class="empty-copy">No stock transfers are scheduled.</p>';
 }
 
 async function refreshInventory() {
+  const request = ++inventoryRequest;
   try {
-    updateInventory(await api('/inventory'));
+    const data = await api(selectedSku ? `/inventory?sku=${encodeURIComponent(selectedSku)}` : '/inventory');
+    if (request === inventoryRequest && (!inventory || data.plan.version >= inventory.plan.version)) updateInventory(data);
   } catch {
-    $('#inventory-status').textContent = 'Connection lost';
-    $('#inventory-status').classList.add('reconnect');
+    if (request === inventoryRequest) {
+      $('#inventory-status').textContent = 'Connection lost';
+      $('#inventory-status').classList.add('reconnect');
+    }
   }
 }
 
 function paintAction(action) {
-  const { id: actionId, kind, status, payload, receipt } = action;
-  const complete = status === 'applied';
-  const title = kind === 'dispatch' ? (complete ? `${receipt.id} dispatched` : `Dispatch ${number.format(payload.quantity)} units`) : (complete ? 'Reply in demo outbox' : 'Send supplier reply');
+  const { id: actionId, kind, payload } = action;
+  const title = kind === 'dispatch' ? `Dispatch ${number.format(payload.quantity)} units` : 'Send supplier reply';
   const details = kind === 'dispatch'
     ? `<p>${escape(warehouseName(payload.source))} to ${escape(warehouseName(payload.destination))} · arrives ${escape(shortDate(payload.arrival_date))}${payload.cost_cents === undefined ? '' : ` · ${money.format(payload.cost_cents / 100)} freight`}</p>`
-    : `<p>To ${escape(payload.recipient)}<br>${escape(payload.subject)}</p>${complete ? '' : `<pre>${escape(payload.body)}</pre>`}`;
-  return `<article class="action ${complete ? 'completed' : ''}"><h3>${escape(title)}</h3>${details}${complete ? '' : `<button class="button primary small" type="button" data-approve="${escape(actionId)}">${icon('shield')}${kind === 'dispatch' ? 'Approve dispatch' : 'Approve send'}</button>`}</article>`;
+    : `<p>To ${escape(payload.recipient)}<br>${escape(payload.subject)}</p><pre>${escape(payload.body)}</pre>`;
+  return `<article class="action"><h3>${escape(title)}</h3>${details}<button class="button primary small" type="button" data-approve="${escape(actionId)}">${icon('shield')}${kind === 'dispatch' ? 'Approve dispatch' : 'Approve send'}</button></article>`;
 }
 
 function renderConversation() {
@@ -87,7 +129,9 @@ function renderConversation() {
       <article class="message agent ${turn.status === 'error' ? 'error' : ''}" aria-label="Supply agent"><p>${escape(turn.reply ?? 'Checking the workspace…')}</p>${turn.sources?.length ? `<div class="sources">${turn.sources.map((source) => `<button class="button small source-link" type="button" data-source="${escape(source.id)}">${icon('file')}${escape(source.subject)}</button>`).join('')}</div>` : ''}</article>`).join('');
   }
   const approvals = $('#approvals');
-  const shown = [...actions.filter((action) => action.status !== 'applied'), ...actions.filter((action) => action.status === 'applied').slice(0, 2)];
+  const shown = actions.filter((action) => action.status === 'pending');
+  $('#pending-count').hidden = !shown.length;
+  $('#pending-count').textContent = shown.length;
   approvals.hidden = !shown.length;
   approvals.innerHTML = shown.map(paintAction).join('');
   element.scrollTop = element.scrollHeight;
@@ -115,7 +159,7 @@ async function send(message) {
   $('#new-chat').disabled = true;
   renderConversation();
   try {
-    conversation = await api(`/chat/${current}/turns`, { turn_id: turnId, message });
+    conversation = await api(`/chat/${current}/turns`, { turn_id: turnId, message, view_sku: inventory?.plan.sku });
   } catch (error) {
     conversation.turns = conversation.turns.filter((turn) => turn.id !== turnId);
     $('#prompt').value = message;
@@ -133,13 +177,26 @@ async function confirmAction(button) {
   button.disabled = true;
   showError('#chat-error');
   try {
-    await api(`/chat/${current}/actions/${button.dataset.approve}/approve`, {});
+    const approved = await api(`/chat/${current}/actions/${button.dataset.approve}/approve`, {});
+    if (current === thread) $('#chat-status').textContent = approved.kind === 'dispatch'
+      ? `${approved.receipt.id} is in transit.` : 'Reply recorded in the demo outbox.';
     await refreshInventory();
     if (current === thread) await readChat();
   } catch (error) {
     button.disabled = false;
     showError('#chat-error', error.message);
   }
+}
+
+function toggleAgent(open) {
+  const launcher = $('#open-agent');
+  $('#agent-popup').hidden = !open;
+  launcher.setAttribute('aria-expanded', String(open));
+  if (open) {
+    const conversation = $('#conversation');
+    conversation.scrollTop = conversation.scrollHeight;
+    $('#prompt').focus();
+  } else launcher.focus();
 }
 
 function renderMail() {
@@ -172,6 +229,15 @@ async function openInbox(source) {
 $('#chat-form').addEventListener('submit', (event) => {
   event.preventDefault();
   send($('#prompt').value.trim());
+});
+$('#product').addEventListener('change', (event) => {
+  selectedSku = event.target.value;
+  refreshInventory();
+});
+$('#open-agent').addEventListener('click', () => toggleAgent($('#agent-popup').hidden));
+$('#close-agent').addEventListener('click', () => toggleAgent(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('#agent-popup').hidden && !$('#inbox-dialog').open) toggleAgent(false);
 });
 $('#new-chat').addEventListener('click', () => {
   thread = id();
@@ -218,19 +284,6 @@ $('#mail-form').addEventListener('submit', async (event) => {
     button.disabled = false;
   }
 });
-$('#open-activity').addEventListener('click', async () => {
-  const dialog = $('#activity-dialog');
-  $('#activity').textContent = 'Loading…';
-  dialog.showModal();
-  try {
-    const { turns } = await api(`/chat/${thread}/activity`);
-    const events = turns.flatMap((turn) => turn.activity);
-    $('#activity').innerHTML = events.length ? events.map((event) => `<div class="trace-step"><span>${escape(event.tool.replaceAll('_', ' '))}</span><span class="trace-outcome">${escape(event.outcome)} · ${number.format(event.ms)} ms</span></div>`).join('') : '<p class="empty-copy">No tool activity yet.</p>';
-  } catch (error) {
-    $('#activity').textContent = error.message;
-  }
-});
-
 renderConversation();
 refreshInventory();
 readChat().catch((error) => showError('#chat-error', error.message));

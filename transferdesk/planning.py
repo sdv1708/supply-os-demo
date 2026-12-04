@@ -7,7 +7,9 @@ def project(snapshot, eta, draft=None):
     first = date.fromisoformat(snapshot["as_of"])
     last = date.fromisoformat(snapshot["through"])
     movements = defaultdict(int)
-    movements[(purchase["warehouse"], eta)] += purchase["quantity"]
+    for inbound in snapshot.get('purchase_orders', [purchase]):
+        arrival = eta if inbound['id'] == purchase['id'] else inbound['eta']
+        movements[(inbound['warehouse'], arrival)] += inbound['quantity']
     transfers = snapshot["transfers"] + ([draft] if draft else [])
     for transfer in transfers:
         movements[(transfer["source"], transfer["ship_date"])] -= transfer["quantity"]
@@ -103,6 +105,8 @@ def simulate_delay(snapshot, new_eta):
     if not extra_shortage:
         outcome = "already_covered" if result["existing_transfers"] and not delayed_short else "no_impact"
         return {**result, "outcome": outcome}
+    if not snapshot['lane']:
+        return {**result, 'outcome': 'no_feasible_transfer'}
 
     first = date.fromisoformat(snapshot['as_of'])
     reaction = date.fromisoformat(dates[0]) if dates else first

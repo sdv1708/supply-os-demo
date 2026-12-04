@@ -95,6 +95,10 @@ class Workspace(unittest.TestCase):
     def test_covering_scheduled_transfer_can_be_dispatched_without_creating_a_second_order(self):
         case = self.client.post('/cases', json={'body': 'PO 2724 will arrive on December 13, 2026.'}).json()
         scheduled = self.client.post(f"/proposals/{case['proposal_id']}/approve", json={'revision': 1}).json()
+        before = self.client.get('/inventory').json()['warehouses']
+        self.assertEqual(sum(row['on_hand'] for row in before), 360)
+        self.assertEqual(sum(row['available'] for row in before), 270)
+        self.assertEqual(sum(row['reserved'] for row in before), 90)
 
         def dispatch_existing(result):
             self.assertEqual(result['status'], 'already_covered')
@@ -109,4 +113,19 @@ class Workspace(unittest.TestCase):
         ])
         receipt = self.client.post(f"/chat/{self.thread}/actions/{view['actions'][0]['id']}/approve").json()['receipt']
         self.assertEqual(receipt['id'], scheduled['id'])
-        self.assertEqual(len(self.client.get('/inventory').json()['transfers']), 1)
+        after = self.client.get('/inventory').json()
+        self.assertEqual(len(after['transfers']), 1)
+        self.assertEqual(sum(row['available'] for row in after['warehouses']), 270)
+        self.assertEqual(sum(row['reserved'] for row in after['warehouses']), 0)
+        self.assertEqual(sum(row['in_transit'] for row in after['warehouses']), 90)
+
+    def test_dashboard_forecasts_and_stock_are_scoped_to_the_selected_product(self):
+        baseline = self.client.get('/inventory').json()
+        chocolate = self.client.get('/inventory?sku=WHEY-CHO').json()
+        self.assertEqual(len(baseline['catalog']), 4)
+        self.assertEqual(chocolate['plan']['item_name'], 'Chocolate whey protein')
+        self.assertEqual(chocolate['warehouses'][0]['on_hand'], 96)
+        self.assertEqual(chocolate['projection']['warehouses']['EWR'][0]['stock'], 74)
+        self.assertTrue(any(day['unmet'] for day in chocolate['projection']['warehouses']['EWR']))
+        self.assertEqual(baseline['projection']['warehouses']['EWR'][0]['stock'], 150)
+        self.assertEqual(self.client.get('/inventory?sku=MISSING').status_code, 404)

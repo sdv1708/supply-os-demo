@@ -1,0 +1,5 @@
+[
+  {"sku":"WHEY-CHO","name":"Chocolate whey protein","warehouses":[{"id":"EWR","opening":96,"floor":48,"daily_demand":22},{"id":"RNO","opening":260,"floor":80,"daily_demand":11}],"purchase":{"id":"2730-1","number":"2730","line":"1","supplier":"Summit Nutrition","warehouse":"EWR","quantity":210,"eta":"2026-12-11"}},
+  {"sku":"CREA-UNI","name":"Creatine monohydrate","warehouses":[{"id":"EWR","opening":420,"floor":90,"daily_demand":27},{"id":"RNO","opening":236,"floor":60,"daily_demand":14}],"purchase":{"id":"2736-1","number":"2736","line":"1","supplier":"Summit Nutrition","warehouse":"RNO","quantity":180,"eta":"2026-12-14"}},
+  {"sku":"HYD-CIT","name":"Citrus hydration mix","warehouses":[{"id":"EWR","opening":218,"floor":72,"daily_demand":18},{"id":"RNO","opening":142,"floor":45,"daily_demand":16}],"purchase":{"id":"2741-1","number":"2741","line":"1","supplier":"Summit Nutrition","warehouse":"RNO","quantity":220,"eta":"2026-12-09"}}
+]

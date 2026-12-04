@@ -37,6 +37,7 @@ class ChatTurn(BaseModel):
 
     turn_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     message: str = Field(min_length=1, max_length=4000)
+    view_sku: str | None = Field(default=None, pattern=r'^[A-Z0-9-]{1,30}$')
 
 
 class InboxEmail(BaseModel):
@@ -70,8 +71,11 @@ def create_app(path=None):
         return FileResponse(ROOT / 'static' / 'index.html')
 
     @app.get('/inventory')
-    def inventory():
-        return {**read_inventory(store), 'mode': extractor_mode()}
+    def inventory(sku: str | None = None):
+        try:
+            return {**read_inventory(store, sku, projections=True), 'mode': extractor_mode()}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get('/mailbox')
     def get_mailbox():
@@ -93,7 +97,7 @@ def create_app(path=None):
     @app.post('/chat/{thread_id}/turns')
     def chat_turn(thread_id: ThreadId, payload: ChatTurn):
         try:
-            return run_chat(store, thread_id, payload.turn_id, payload.message)
+            return run_chat(store, thread_id, payload.turn_id, payload.message, view_sku=payload.view_sku)
         except ActionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

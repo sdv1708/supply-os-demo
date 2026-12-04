@@ -17,7 +17,8 @@ def definition(name, description, **fields):
 
 
 TOOLS = [
-    definition('read_inventory', 'Read current on-hand, reserved and in-transit stock, inbound orders and scheduled transfers.'),
+    definition('read_inventory', 'Read current on-hand, reserved and in-transit stock, inbound orders and scheduled transfers. Returns the product catalog.',
+               sku='A product SKU from the catalog, or "default" for the selected dashboard product.'),
     definition('search_inbox', 'Find matching supplier emails. Prefer a PO number when known.', query='Search keywords or PO number.'),
     definition('read_email', 'Read an email returned by search or already retrieved in this conversation.',
                message_id='An ID returned by the inbox tool.'),
@@ -99,9 +100,9 @@ def context_for(store, thread_id, turn_id):
     return [{'role': 'system', 'content': SYSTEM}, context_message, *history], references
 
 
-def execute_tool(store, thread_id, name, args, references, sources):
+def execute_tool(store, thread_id, name, args, references, sources, view_sku):
     if name == 'read_inventory':
-        result = read_inventory(store)
+        result = read_inventory(store, view_sku if args['sku'].lower() == 'default' else args['sku'])
         references['transfers'].update(item['id'] for item in result['transfers'])
         return result
     if name == 'search_inbox':
@@ -138,6 +139,8 @@ def execute_tool(store, thread_id, name, args, references, sources):
     if case['draft'] and case['status'] == 'transfer_ready':
         references['cases'].add(case_id)
     simulation = simulation_summary(case['result']) if case['result'] else None
+    if case['snapshot'] and case['snapshot']['sku'] != inventory['plan']['sku']:
+        inventory = read_inventory(store, case['snapshot']['sku'])
     existing = [row for row in inventory['transfers'] if simulation and row['id'] in simulation['existing_transfer_ids']]
     references['transfers'].update(row['id'] for row in existing)
     return {'case_id': case_id, 'status': case['status'], 'reason': case['note'], 'claim': case['claim'],
@@ -158,10 +161,12 @@ def parse_call(call):
     return name, arguments
 
 
-def run_chat(store, thread_id, turn_id, message):
+def run_chat(store, thread_id, turn_id, message, *, view_sku=None):
     if not start_turn(store, thread_id, turn_id, message):
         return read_thread(store, thread_id)
     conversation, references = context_for(store, thread_id, turn_id)
+    if view_sku:
+        conversation.insert(2, {'role': 'system', 'content': f'The dashboard is currently showing SKU {view_sku}.'})
     conversation.append({'role': 'user', 'content': message})
     activity, sources = [], {}
     reply, status = 'The agent reached its tool limit. Try a more specific request.', 'error'
@@ -182,7 +187,7 @@ def run_chat(store, thread_id, turn_id, message):
                 call, = calls
                 name, args = parse_call(call)
                 try:
-                    output = execute_tool(store, thread_id, name, args, references, sources)
+                    output = execute_tool(store, thread_id, name, args, references, sources, view_sku)
                     outcome = 'complete'
                 except (ActionConflict, LookupError) as exc:
                     output, outcome = {'error': str(exc)}, 'rejected'

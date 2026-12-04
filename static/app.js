@@ -42,17 +42,6 @@ function renderStart() {
   $('#results').innerHTML = `<div class="empty-impact">${icon('compare')}<h3>Compare the original and revised plans</h3><p class="empty-copy">Analyze a supplier email to see the effect on projected stock.</p></div>`;
 }
 
-function renderTrace(trace) {
-  $('#trace-count').textContent = trace.length === 1 ? '1 step' : trace.length ? `${trace.length} steps` : '';
-  $('#trace').innerHTML = trace.length ? trace.map((entry) => {
-    const label = entry.step.replaceAll('_', ' ');
-    const outcome = (statuses[entry.outcome]?.[0] ?? entry.outcome.replaceAll('_', ' ')).toLowerCase();
-    const actor = entry.actor === 'model' ? 'AI tool call' : entry.mode;
-    const details = [actor, outcome, `${entry.ms} ms`].filter(Boolean).join(' · ');
-    return `<div class="trace-step">${icon('history')}<span>${escape(label)}</span><span class="trace-outcome">${escape(details)}</span></div>`;
-  }).join('') : '<p class="trace-empty">Analysis steps appear here after you submit a message.</p>';
-}
-
 function chart(result, location) {
   const series = [
     { name: 'Original ETA', rows: result.original[location], color: '#b6d3f4', dash: '5 4' },
@@ -143,7 +132,6 @@ function renderCase(current) {
   $('#evidence').textContent = current.claim?.evidence ?? '';
   $('#evidence-meta').textContent = current.claim?.po_number ? `PO ${current.claim.po_number} · quoted from original message` : 'Quoted from original message';
   $('#analyze').classList.toggle('primary', current.status !== 'transfer_ready');
-  renderTrace(current.trace ?? []);
   renderImpact(current);
   renderOrder(current);
 }

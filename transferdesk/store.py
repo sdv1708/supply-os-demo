@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS lanes (source TEXT NOT NULL REFERENCES warehouses(id)
   lead_days INTEGER NOT NULL, unit_cents INTEGER NOT NULL, PRIMARY KEY (source, destination));
 CREATE TABLE IF NOT EXISTS purchase_orders (id TEXT PRIMARY KEY, number TEXT NOT NULL, line TEXT NOT NULL, supplier TEXT NOT NULL,
   sku TEXT NOT NULL, warehouse TEXT NOT NULL REFERENCES warehouses(id), quantity INTEGER NOT NULL, eta TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS catalog (sku TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sku_stock (sku TEXT NOT NULL REFERENCES catalog(sku), warehouse TEXT NOT NULL REFERENCES warehouses(id),
+  opening INTEGER NOT NULL, floor INTEGER NOT NULL, daily_demand INTEGER NOT NULL, PRIMARY KEY (sku, warehouse));
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
   received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY, message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
@@ -67,6 +70,7 @@ class Store:
             mailbox = json.loads((ROOT / 'fixtures' / 'mailbox.json').read_text(encoding='utf-8'))
             db.executemany('INSERT OR IGNORE INTO supplier_mail VALUES (:id, :sender, :subject, :body, :received_at)', mailbox)
             if db.execute('SELECT id FROM plan').fetchone():
+                seed_catalog(db)
                 return
             values = json.loads((ROOT / 'fixtures' / 'plan.json').read_text(encoding='utf-8'))
             db.execute('INSERT INTO plan VALUES (1, 1, ?, ?, ?, ?)', (
@@ -82,16 +86,45 @@ class Store:
             db.execute('INSERT INTO lanes VALUES (:source, :destination, :lead_days, :unit_cents)', values['lane'])
             db.executemany('INSERT INTO purchase_orders VALUES (:id, :number, :line, :supplier, :sku, :warehouse, :quantity, :eta)',
                            values['purchase_orders'])
+            seed_catalog(db)
+
+
+def seed_catalog(db):
+    values = json.loads((ROOT / 'fixtures' / 'catalog.json').read_text(encoding='utf-8'))
+    for product in values:
+        db.execute('INSERT OR IGNORE INTO catalog VALUES (:sku, :name)', product)
+        db.executemany('INSERT OR IGNORE INTO sku_stock VALUES (:sku, :id, :opening, :floor, :daily_demand)',
+                       ({**warehouse, 'sku': product['sku']} for warehouse in product['warehouses']))
+        db.execute('''INSERT OR IGNORE INTO purchase_orders VALUES
+                   (:id, :number, :line, :supplier, :sku, :warehouse, :quantity, :eta)''',
+                   {**product['purchase'], 'sku': product['sku']})
+
+
+def stock_locations(db, sku, primary_sku):
+    if sku == primary_sku:
+        return [dict(row) for row in db.execute('SELECT * FROM warehouses ORDER BY id')]
+    return [dict(row) for row in db.execute('''SELECT warehouses.id, warehouses.name, sku_stock.opening, sku_stock.floor, sku_stock.daily_demand
+                 FROM sku_stock JOIN warehouses ON warehouse = warehouses.id WHERE sku = ? ORDER BY warehouses.id''', (sku,))]
 
 
 def snapshot_for(db, purchase):
     plan = dict(db.execute('SELECT version, as_of, through, sku, item_name FROM plan').fetchone())
+    warehouses = stock_locations(db, purchase['sku'], plan['sku'])
     demand = {}
-    for row in db.execute('SELECT * FROM demand ORDER BY day'):
-        demand.setdefault(row['warehouse'], {})[row['day']] = row['quantity']
+    if purchase['sku'] == plan['sku']:
+        for row in db.execute('SELECT * FROM demand ORDER BY day'):
+            demand.setdefault(row['warehouse'], {})[row['day']] = row['quantity']
+    else:
+        product = db.execute('SELECT name FROM catalog WHERE sku = ?', (purchase['sku'],)).fetchone()
+        plan.update(sku=purchase['sku'], item_name=product['name'])
+        first, last = (date.fromisoformat(plan[key]) for key in ('as_of', 'through'))
+        for warehouse in warehouses:
+            demand[warehouse['id']] = {(first + timedelta(days=offset)).isoformat(): warehouse['daily_demand']
+                                       for offset in range((last - first).days + 1)}
+    lane = db.execute('SELECT * FROM lanes WHERE destination = ?', (purchase['warehouse'],)).fetchone()
     return {
         **plan, 'purchase_order': dict(purchase), 'demand': demand,
-        'warehouses': [dict(row) for row in db.execute('SELECT * FROM warehouses ORDER BY id')],
-        'lane': dict(db.execute('SELECT * FROM lanes WHERE destination = ?', (purchase['warehouse'],)).fetchone()),
+        'warehouses': warehouses,
+        'lane': dict(lane) if lane else None,
         'transfers': [dict(row) for row in db.execute('SELECT * FROM transfers WHERE sku = ? ORDER BY ship_date, id', (purchase['sku'],))],
     }
