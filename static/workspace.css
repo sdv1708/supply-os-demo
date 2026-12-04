@@ -46,6 +46,16 @@
 .message.agent { align-self: flex-start; background: var(--subtle); }
 .message p { margin: 0; color: var(--text); font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.error p { color: var(--amber); }
+.scenario { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--canvas); }
+.scenario h3 { font-size: 13px; font-weight: 640; margin: 0 0 4px; }
+.scenario p { color: var(--secondary); font-size: 12px; }
+.scenario table { margin: 9px 0 0; width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.scenario caption { text-align: left; padding-bottom: 4px; font-weight: 590; }
+.scenario th, .scenario td { padding: 5px 2px; border-bottom: 1px solid var(--border); text-align: right; }
+.scenario th:first-child { text-align: left; }
+.scenario thead, .scenario tbody th { font-weight: 540; color: var(--muted); }
+.scenario-recommendation { margin-top: 8px; }
+.scenario-recommendation .button, .scenario-state { margin-top: 6px; }
 .sources { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .source-link { max-width: 100%; white-space: normal; text-align: left; color: var(--blue); }
 .chat-form { padding: 0 17px 13px; }

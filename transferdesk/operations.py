@@ -1,11 +1,11 @@
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
-from .planning import project
-from .store import catalog_products, snapshot_for, stock_locations
+from .planning import project, simulate_promotion
+from .store import catalog_products, insert_transfer, planning_snapshot, snapshot_for, stock_locations
 from .workflow import StaleProposal, schedule_transfer
 
 
@@ -94,6 +94,87 @@ def read_supply_orders(store, sku):
                              'origin': locations[row['source']], 'destination_name': locations[row['destination']]}
                             for row in current['transfers']],
     }
+
+
+def promotion_snapshot(db, sku, destination, source):
+    snapshot = planning_snapshot(db, sku)
+    snapshot['purchase_orders'] = [{'id': row['id'], 'warehouse': row['warehouse'], 'quantity': row['quantity'],
+                                    'eta': row['expected_eta']} for row in purchase_orders_for(db, sku)]
+    snapshot['lanes'] = [dict(row) for row in db.execute(
+        'SELECT * FROM lanes WHERE destination = ? ORDER BY source', (destination,))
+        if (not source or row['source'] == source) and row['source'] in snapshot['demand'] and row['source'] != destination]
+    return snapshot
+
+
+def snapshot_key(snapshot):
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
+def resolve_warehouse(warehouses, value):
+    label = value.casefold().strip()
+    matches = [row for row in warehouses if label in (row['id'].casefold(), row['name'].casefold(),
+                                                      row['name'].casefold().removesuffix(' dc'))]
+    if len(matches) != 1:
+        raise ActionConflict('Choose a warehouse by name or code from the inventory dashboard.')
+    return matches[0]
+
+
+def run_promotion(store, thread_id, turn_id, sku, args):
+    try:
+        start, end = (date.fromisoformat(args[key]).isoformat() for key in ('start_date', 'end_date'))
+    except ValueError as exc:
+        raise ActionConflict('Provide promotion start and end dates.') from exc
+    extra = args['extra_units_per_day']
+    if not 1 <= extra <= 100_000:
+        raise ActionConflict('Enter additional demand from 1 to 100,000 units per day.')
+    with store.connect() as db:
+        db.execute('BEGIN')
+        warehouses = list(db.execute('SELECT id, name FROM warehouses'))
+        destination = resolve_warehouse(warehouses, args['destination'])
+        source = resolve_warehouse(warehouses, args['source']) if args['source'] else None
+        if source and destination['id'] == source['id']:
+            raise ActionConflict('Choose a donor warehouse different from the promotion destination.')
+        snapshot = promotion_snapshot(db, sku, destination['id'], source['id'] if source else None)
+    if not snapshot['as_of'] <= start <= end <= snapshot['through']:
+        raise ActionConflict(f"Use a date range within the planning window, {snapshot['as_of']} to {snapshot['through']}.")
+    if destination['id'] not in snapshot['demand']:
+        raise ActionConflict('This product has no demand plan at the selected destination.')
+    result = simulate_promotion(snapshot, destination['id'], start, end, extra)
+    result.update(sku=sku, product=snapshot['item_name'], destination=destination['id'], source=source['id'] if source else None,
+                  destination_name=destination['name'], start_date=start, end_date=end, extra_units_per_day=extra,
+                  as_of=snapshot['as_of'], through=snapshot['through'])
+    key = snapshot_key(snapshot)
+    serialized = json.dumps(result, sort_keys=True)
+    with store.connect() as db:
+        db.execute('INSERT OR IGNORE INTO promotion_scenarios VALUES (?, ?, ?, ?, ?)',
+                   (uuid4().hex, thread_id, turn_id, key, serialized))
+        scenario = db.execute('SELECT id FROM promotion_scenarios WHERE turn_id = ? AND snapshot_key = ? AND result = ?',
+                              (turn_id, key, serialized)).fetchone()
+    return {**result, 'id': scenario['id']}
+
+
+def promotion_is_current(db, scenario, result):
+    return scenario['snapshot_key'] == snapshot_key(promotion_snapshot(db, result['sku'], result['destination'], result['source']))
+
+
+STALE_PROMOTION = 'The supply plan changed. Rerun the promotion before approving a transfer.'
+
+
+def prepare_promotion_transfer(store, thread_id, scenario_id, *, allowed_skus=None):
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        scenario = db.execute('SELECT * FROM promotion_scenarios WHERE id = ? AND thread_id = ?', (scenario_id, thread_id)).fetchone()
+        if not scenario:
+            raise LookupError('Promotion scenario was not found in this chat.')
+        result = json.loads(scenario['result'])
+        if allowed_skus is not None and result['sku'] not in allowed_skus:
+            raise ActionConflict('Choose the promotion scenario for the requested product.')
+        if not result['transfer']:
+            raise ActionConflict('This promotion scenario has no recommended transfer to approve.')
+        if not promotion_is_current(db, scenario, result):
+            raise ActionConflict(STALE_PROMOTION)
+        payload = {**result['transfer'], 'scenario_id': scenario_id, 'product': result['product']}
+        return save_action(db, thread_id, 'promotion_transfer', f'promotion:{scenario_id}', payload)
 
 
 def mailbox(store, query=None):
@@ -218,17 +299,32 @@ def approve_action(store, thread_id, action_id):
         action = action_view(row)
         if action['status'] == 'applied':
             return action
+        if action['status'] == 'stale':
+            return action
         payload = action['payload']
         if action['kind'] == 'dispatch':
             try:
                 receipt = apply_dispatch(db, payload)
             except StaleProposal as exc:
                 raise ActionConflict(str(exc)) from exc
-        else:
+        elif action['kind'] == 'promotion_transfer':
+            scenario = db.execute('SELECT * FROM promotion_scenarios WHERE id = ? AND thread_id = ?',
+                                  (payload['scenario_id'], thread_id)).fetchone()
+            if not scenario:
+                raise LookupError('Promotion scenario was not found in this chat.')
+            result = json.loads(scenario['result'])
+            if not promotion_is_current(db, scenario, result):
+                db.execute("UPDATE chat_actions SET status = 'stale' WHERE id = ?", (action_id,))
+                return {**action, 'status': 'stale'}
+            transfer = insert_transfer(db, result['transfer'], promotion_id=scenario['id'])
+            receipt = {'id': transfer['id'], 'status': 'scheduled'}
+        elif action['kind'] == 'email':
             email_id = f'MAIL-{1001 + db.execute("SELECT COUNT(*) FROM supplier_outbox").fetchone()[0]}'
             db.execute('''INSERT INTO supplier_outbox (id, action_id, message_id, recipient, subject, body)
                 VALUES (:id, :action_id, :message_id, :recipient, :subject, :body)''',
                        {**payload, 'id': email_id, 'action_id': action_id})
             receipt = {'id': email_id, 'status': 'mock_sent'}
+        else:
+            raise ActionConflict('Unknown approval type.')
         db.execute("UPDATE chat_actions SET status = 'applied', receipt = ? WHERE id = ?", (json.dumps(receipt), action_id))
         return {**action, 'status': 'applied', 'receipt': receipt}

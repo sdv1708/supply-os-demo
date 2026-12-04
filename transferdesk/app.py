@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .chat import read_thread, run_chat
 from .extraction import extractor_mode
-from .operations import ActionConflict, add_mail, approve_action, mailbox, outbox, read_inventory
+from .operations import (STALE_PROMOTION, ActionConflict, add_mail, approve_action, mailbox, outbox,
+                         prepare_promotion_transfer, read_inventory)
 from .store import ROOT, Store
 from .workflow import StaleProposal, approve, get_case, ingest
 
@@ -104,7 +105,19 @@ def create_app(path=None):
     @app.post('/chat/{thread_id}/actions/{action_id}/approve')
     def confirm_action(thread_id: ThreadId, action_id: str):
         try:
-            return approve_action(store, thread_id, action_id)
+            result = approve_action(store, thread_id, action_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if result['status'] == 'stale':
+            raise HTTPException(status_code=409, detail=STALE_PROMOTION)
+        return result
+
+    @app.post('/chat/{thread_id}/scenarios/{scenario_id}/draft')
+    def draft_scenario(thread_id: ThreadId, scenario_id: ThreadId):
+        try:
+            return prepare_promotion_transfer(store, thread_id, scenario_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ActionConflict as exc:

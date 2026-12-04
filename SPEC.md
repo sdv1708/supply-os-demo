@@ -10,6 +10,14 @@ The SQLite catalog includes canonical SKUs, product names, and aliases. An expli
 
 `draft_dispatch` and `draft_supplier_reply` create durable approval requests. A dispatch request binds a reviewed transfer or scenario to the current plan. An email reply binds the reviewed body and subject to the sender of a retrieved email. Approval is an explicit browser action. The SQLite transaction validates the request and applies the dispatch or writes one email into the demo outbox. A retry returns the saved receipt. Chat interacts with the demo records through these tools. External ERP and mail delivery need a connector and credentials.
 
+## Promotion scenarios
+
+`simulate_scenario` takes a canonical SKU, receiving warehouse, optional donor, inclusive dates within the planning window, and incremental units per day. It reads the same SQLite supply data as the dashboard, including supplier-adjusted ETAs, and applies the demand change in memory. The chat stores the scenario for follow-ups and renders the comparison from the tool result. It reports unmet units both during the promotion and across the planning horizon.
+
+The planner evaluates one transfer at a time across allowed lanes and departure dates. It respects lead time, donor units available to reserve today, and the donor's projected safety stock, including existing receipts and outbound commitments. It ranks options by missed units during the promotion, then total missed units, then freight cost. Ties favor later dispatch. This keeps stock at the donor longer while holding the same service and cost. Some scenarios leave an explicit residual shortage or produce no feasible transfer.
+
+`draft_scenario_transfer` and `POST /chat/{thread_id}/scenarios/{scenario_id}/draft` create the same pending action from a saved scenario. The client and model pass the scenario ID. The server derives the reviewed quantity and dates from the saved result. Approval compares the current planning inputs with the recorded fingerprint under the same SQLite transaction as the order write. A stale approval returns `409` and creates no order. A successful approval schedules one mock ERP transfer in the shared order table, reserves donor stock, and returns the same receipt on retry. Promotion transfers link to their scenario directly and do not require an unrelated purchase order.
+
 | Workspace API | Behavior |
 | --- | --- |
 | `GET /inventory` | Current stock by warehouse, outstanding purchase orders and transfers, and the planning version. |

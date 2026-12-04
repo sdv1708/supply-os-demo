@@ -2,13 +2,13 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 
-def project(snapshot, eta, draft=None):
-    purchase = snapshot["purchase_order"]
+def project(snapshot, eta=None, draft=None):
+    purchase = snapshot.get('purchase_order')
     first = date.fromisoformat(snapshot["as_of"])
     last = date.fromisoformat(snapshot["through"])
     movements = defaultdict(int)
-    for inbound in snapshot.get('purchase_orders', [purchase]):
-        arrival = eta if inbound['id'] == purchase['id'] else inbound['eta']
+    for inbound in snapshot.get('purchase_orders', [purchase] if purchase else []):
+        arrival = eta if eta and purchase and inbound['id'] == purchase['id'] else inbound['eta']
         movements[(inbound['warehouse'], arrival)] += inbound['quantity']
     transfers = snapshot["transfers"] + ([draft] if draft else [])
     for transfer in transfers:
@@ -35,6 +35,17 @@ def select_option(result, selected):
     return {**result, 'outcome': 'transfer_ready', 'selected_option': selected['id'],
             'draft': selected['draft'], 'mitigated': selected['projection'],
             'remaining_shortage': selected['remaining_shortage'], 'units_avoided': selected['units_avoided']}
+
+
+def minimum_quantity(cap, reaches_target):
+    low, high = 1, cap
+    while low < high:
+        middle = (low + high) // 2
+        if reaches_target(middle):
+            high = middle
+        else:
+            low = middle + 1
+    return low
 
 
 def transfer_option(snapshot, new_eta, delayed, extra_shortage, ship, option_id):
@@ -65,17 +76,11 @@ def transfer_option(snapshot, new_eta, delayed, extra_shortage, ship, option_id)
     best = shortage(with_quantity(cap))
     if best >= delayed_shortage:
         return None
-    low, high = 1, cap
-    while low < high:
-        middle = (low + high) // 2
-        if shortage(with_quantity(middle)) <= best:
-            high = middle
-        else:
-            low = middle + 1
-    projection = with_quantity(low)
+    quantity = minimum_quantity(cap, lambda quantity: shortage(with_quantity(quantity)) <= best)
+    projection = with_quantity(quantity)
     donor_after_dispatch = [row for row in projection[source] if row['date'] >= ship.isoformat()]
     return {'id': option_id, 'projection': projection, 'remaining_shortage': best, 'units_avoided': delayed_shortage - best,
-            'draft': {**draft, 'quantity': low, 'cost_cents': low * lane['unit_cents'],
+            'draft': {**draft, 'quantity': quantity, 'cost_cents': quantity * lane['unit_cents'],
                       'donor_headroom': min(row['stock'] - floor for row in donor_after_dispatch)}}
 
 
@@ -119,3 +124,75 @@ def simulate_delay(snapshot, new_eta):
         return {**result, 'outcome': 'no_feasible_transfer'}
     options.sort(key=lambda option: (option['remaining_shortage'], option['draft']['cost_cents'], option['draft']['ship_date']))
     return select_option({**result, 'options': options}, options[0])
+
+
+def promotion_impact(rows, start, end):
+    return {
+        'missed_units': sum(row['unmet'] for row in rows),
+        'promotion_missed_units': sum(row['unmet'] for row in rows if start <= row['date'] <= end),
+        'first_shortage': next((row['date'] for row in rows if row['unmet']), None),
+    }
+
+
+def promotion_options(snapshot, promoted, destination, impact, no_action):
+    floors = {warehouse['id']: warehouse['floor'] for warehouse in snapshot['warehouses']}
+    available_to_reserve = {warehouse['id']: warehouse['opening'] for warehouse in snapshot['warehouses']}
+    for transfer in snapshot['transfers']:
+        available_to_reserve[transfer['source']] -= transfer['quantity']
+    destination_rows = promoted[destination]
+    end = date.fromisoformat(snapshot['through'])
+    for lane in snapshot['lanes']:
+        source = lane['source']
+        donor = promoted[source]
+        for index, row in enumerate(donor):
+            ship = row['date']
+            arrival = date.fromisoformat(ship) + timedelta(days=lane['lead_days'])
+            if arrival > end:
+                break
+            arrival_day = arrival.isoformat()
+            if not any(day['unmet'] for day in destination_rows if day['date'] >= arrival_day):
+                continue
+            donor_days = donor[index:]
+            if any(day['unmet'] or day['movement_gap'] for day in donor_days):
+                continue
+            headroom = min(day['stock'] for day in donor_days) - floors[source]
+            cap = min(headroom, available_to_reserve[source], no_action['missed_units'])
+            if cap <= 0:
+                continue
+            draft = {'sku': snapshot['sku'], 'source': source, 'destination': destination,
+                     'ship_date': ship, 'arrival_date': arrival_day}
+
+            def with_quantity(quantity):
+                return impact(project(snapshot, draft={**draft, 'quantity': quantity})[destination])
+
+            best = with_quantity(cap)
+            if best['missed_units'] >= no_action['missed_units']:
+                continue
+            target = (best['promotion_missed_units'], best['missed_units'])
+
+            def reaches_target(quantity):
+                trial = with_quantity(quantity)
+                return (trial['promotion_missed_units'], trial['missed_units']) <= target
+
+            quantity = minimum_quantity(cap, reaches_target)
+            yield ({**draft, 'quantity': quantity, 'cost_cents': quantity * lane['unit_cents'],
+                    'donor_floor': floors[source], 'donor_headroom': headroom - quantity}, with_quantity(quantity))
+
+
+def simulate_promotion(snapshot, destination, start, end, extra_units_per_day):
+    def impact(rows):
+        return promotion_impact(rows, start, end)
+
+    baseline = impact(project(snapshot)[destination])
+    changed = {day: demand + (extra_units_per_day if start <= day <= end else 0)
+               for day, demand in snapshot['demand'][destination].items()}
+    scenario = {**snapshot, 'demand': {**snapshot['demand'], destination: changed}}
+    promoted = project(scenario)
+    no_action = impact(promoted[destination])
+    options = list(promotion_options(scenario, promoted, destination, impact, no_action)) if no_action['missed_units'] else []
+    options.sort(key=lambda option: (option[1]['promotion_missed_units'], option[1]['missed_units'], option[0]['cost_cents'],
+                                    -date.fromisoformat(option[0]['ship_date']).toordinal(), option[0]['source']))
+    transfer, with_transfer = options[0] if options else (None, None)
+    return {'baseline': baseline, 'no_action': no_action, 'with_transfer': with_transfer, 'transfer': transfer,
+            'helpful_options': len(options),
+            'status': 'transfer_recommended' if transfer else 'no_feasible_transfer' if no_action['missed_units'] else 'covered'}

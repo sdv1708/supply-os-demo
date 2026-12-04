@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from .extraction import ExtractionError, extract, extractor_mode
 from .planning import select_option, simulate_delay as calculate_delay
-from .store import snapshot_for
+from .store import insert_transfer, snapshot_for
 from .tool_agent import ToolCallError, TransferAgent, simulation_summary, tool
 
 
@@ -203,17 +203,14 @@ def schedule_transfer(db, proposal_id, revision):
         raise StaleProposal('The plan changed after this proposal was calculated. Analyze the email again.')
 
     draft = json.loads(proposal['draft'])
-    order_id = f'TO-{1001 + db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]}'
-    db.execute('''INSERT INTO transfers (id, proposal_id, po_line_id, sku, source, destination, quantity, ship_date, arrival_date)
-               VALUES (:id, :proposal_id, :po_line_id, :sku, :source, :destination, :quantity, :ship_date, :arrival_date)''',
-               {**draft, 'id': order_id, 'proposal_id': proposal_id})
+    transfer = insert_transfer(db, draft, proposal_id=proposal_id)
+    order_id = transfer['id']
     case = db.execute('SELECT trace FROM cases WHERE id = ?', (proposal['case_id'],)).fetchone()
     trace = json.loads(case['trace'])
     add_trace(trace, 'Approval and ERP write', 'applied', started, order_id=order_id)
     db.execute("UPDATE cases SET status = 'applied', note = ?, trace = ? WHERE id = ?",
                (f'{order_id} is scheduled in the mock ERP.', json.dumps(trace), proposal['case_id']))
-    db.execute('UPDATE plan SET version = version + 1 WHERE id = 1')
-    return dict(db.execute('SELECT * FROM transfers WHERE id = ?', (order_id,)).fetchone())
+    return transfer
 
 
 def get_case(store, case_id):

@@ -19,6 +19,14 @@ Pass `OPENAI_API_KEY` in the server process environment to enable chat. `LLM_MOD
 
 The workspace defaults to a seeded supplier mailbox, a mock ERP, and a local outbox. It reads live changes to those local records. A real warehouse or email system would require a connector.
 
+## Promotion what-if demo
+
+1. Open **Supply agent** and choose **Test a promotion**. The example asks about 50 extra creatine units per day at East Coast DC from December 12 through 14, 2026. On a fresh workspace, the comparison shows 27 units short during the promotion without action and zero with the recommended transfer. There are still 72 units of unmet demand through December 17. The recommended move is 36 units from West Coast DC, arriving December 14 for $72 in freight.
+2. Ask **“What if it’s only 10 extra units per day instead?”**. The agent keeps the product, warehouses, and dates and simulates the smaller promotion. On clean data, it needs no transfer.
+3. On the original comparison click **Prepare transfer**, then **Approve transfer**. The mock ERP schedules one TO, reserves 36 units at West Coast DC, and displays the order in **Open supply orders**. If the plan or its inputs changed after the simulation, rerun it to obtain a fresh recommendation.
+
+The focused replay in `checks/test_workspace.py` covers changed demand, wrong-product ambiguity, unavailable lanes, donor safety stock, stale approval, and duplicate approval. It uses isolated databases and scripted model tool calls.
+
 ### Demo
 
 1. Open **Supply agent**, then click **Check a supplier delay**. The agent finds the latest PO 2724 email, cites it, and can draft a 90-unit dispatch. Until approval, inventory stays unchanged.

@@ -8,12 +8,14 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from transferdesk.app import create_app
+from transferdesk.store import Store
 
 
 class Workspace(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
-        self.client = self.enterContext(TestClient(create_app(Path(temporary) / 'workspace.sqlite3')))
+        self.db_path = Path(temporary) / 'workspace.sqlite3'
+        self.client = self.enterContext(TestClient(create_app(self.db_path)))
         self.thread = uuid4().hex
         self.enterContext(patch.dict('os.environ', {'OPENAI_API_KEY': ''}))
         self.enterContext(patch('transferdesk.chat.extractor_mode', return_value='stub-model'))
@@ -160,3 +162,71 @@ class Workspace(unittest.TestCase):
         self.assertEqual(order['eta'], '2026-12-06')
         self.assertEqual(order['expected_eta'], '2026-12-13')
         self.assertEqual(order['eta_source'], 'supplier_update')
+
+    def promotion(self, extra=50, *, draft=False, message=None):
+        args = {'sku': 'CREA-UNI', 'destination': 'East Coast', 'source': 'West Coast',
+                'start_date': '2026-12-12', 'end_date': '2026-12-14', 'extra_units_per_day': extra}
+        tools = [('simulate_scenario', args)]
+        if draft:
+            tools.append(('draft_scenario_transfer', lambda result: {'scenario_id': result['id']}))
+        return self.chat(message or f'Can the East Coast creatine promotion cover {extra} extra units per day?', tools,
+                         view_sku='WHEY-VAN')
+
+    def test_promotion_replans_when_uplift_changes_and_only_approval_schedules_a_transfer(self):
+        first = self.promotion()
+        scenario = first['turns'][-1]['scenarios'][0]
+        self.assertEqual(scenario['sku'], 'CREA-UNI')
+        self.assertEqual(scenario['baseline']['missed_units'], 0)
+        self.assertEqual(scenario['no_action']['promotion_missed_units'], 27)
+        self.assertEqual(scenario['no_action']['missed_units'], 108)
+        self.assertEqual(scenario['with_transfer']['promotion_missed_units'], 0)
+        self.assertEqual(scenario['with_transfer']['missed_units'], 72)
+        self.assertEqual(scenario['transfer']['quantity'], 36)
+        self.assertEqual(scenario['transfer']['arrival_date'], '2026-12-14')
+        self.assertEqual(scenario['transfer']['cost_cents'], 7200)
+        self.assertEqual(scenario['transfer']['donor_headroom'], 0)
+        self.assertEqual(first['actions'], [])
+        lower = self.promotion(10, message='What if it is only 10 extra units per day instead?')
+        self.assertEqual(lower['turns'][-1]['scenarios'][0]['status'], 'covered')
+        self.assertIsNone(lower['turns'][-1]['scenarios'][0]['transfer'])
+        draft_url = f"/chat/{self.thread}/scenarios/{scenario['id']}/draft"
+        self.assertEqual(self.client.post(f"/chat/{uuid4().hex}/scenarios/{scenario['id']}/draft").status_code, 404)
+        action = self.client.post(draft_url).json()
+        self.assertEqual(action['status'], 'pending')
+        self.assertEqual(self.client.post(draft_url).json(), action)
+        before = self.client.get('/inventory?sku=CREA-UNI').json()
+        self.assertEqual(before['transfers'], [])
+        approval = f"/chat/{self.thread}/actions/{action['id']}/approve"
+        receipt = self.client.post(approval).json()['receipt']
+        self.assertEqual(receipt['status'], 'scheduled')
+        self.assertEqual(self.client.post(approval).json()['receipt'], receipt)
+        after = self.client.get('/inventory?sku=CREA-UNI').json()
+        self.assertEqual([row['id'] for row in after['transfers']], [receipt['id']])
+        donor = next(row for row in after['warehouses'] if row['id'] == 'RNO')
+        self.assertEqual((donor['on_hand'], donor['reserved'], donor['available']), (236, 36, 200))
+
+    def test_stock_change_stales_draft_even_without_a_version_bump(self):
+        view = self.promotion(draft=True)
+        action = view['actions'][0]
+        with Store(self.db_path).connect() as db:
+            db.execute("UPDATE sku_stock SET opening = opening - 1 WHERE sku = 'CREA-UNI' AND warehouse = 'RNO'")
+        approval = f"/chat/{self.thread}/actions/{action['id']}/approve"
+        self.assertEqual(self.client.post(approval).status_code, 409)
+        self.assertIn('Rerun the promotion', self.client.post(approval).json()['detail'])
+        self.assertEqual(self.client.get(f'/chat/{self.thread}').json()['actions'][0]['status'], 'stale')
+        self.assertEqual(self.client.get('/inventory?sku=CREA-UNI').json()['transfers'], [])
+        refreshed = self.promotion(message='Rerun that scenario with the latest inventory.')
+        self.assertEqual(refreshed['turns'][-1]['scenarios'][0]['transfer']['quantity'], 35)
+
+    def test_promotion_with_late_lane_or_ambiguous_sku_has_no_proposal(self):
+        ambiguous = self.chat('Can the East Coast whey protein promotion cover 50 extra units per day?', [],
+                              view_sku='WHEY-VAN')
+        self.assertIn('Which product', ambiguous['turns'][-1]['reply'])
+        self.assertEqual(ambiguous['turns'][-1]['scenarios'], [])
+        with Store(self.db_path).connect() as db:
+            db.execute('UPDATE lanes SET lead_days = 30')
+        view = self.promotion(draft=True)
+        self.assertEqual(view['actions'], [])
+        self.assertEqual(view['turns'][-1]['scenarios'][0]['status'], 'no_feasible_transfer')
+        activity = self.client.get(f'/chat/{self.thread}/activity').json()['turns'][-1]['activity']
+        self.assertEqual(activity[-1]['outcome'], 'rejected')

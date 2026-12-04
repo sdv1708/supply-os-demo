@@ -9,6 +9,7 @@ const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
 const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 const shortDate = (day) => date.format(new Date(day.length === 10 ? `${day}T12:00:00Z` : `${day.replace(' ', 'T').replace(/Z$/, '')}Z`));
 const suggestions = [
+  ['Test a promotion', 'If our East Coast creatine promo sells 50 extra units per day from Dec 12 through Dec 14, can we cover it? Show what we could transfer from West Coast.'],
   ['Check a supplier delay', 'Find the latest supplier update for PO 2724 and tell me what is at risk. Prepare a dispatch for approval if a new transfer can help or if a transfer covering this shortage is already scheduled.'],
   ['Check current stock', 'How many units are on hand, available, and in transit by warehouse right now?'],
   ['Check open orders', 'What are the latest open purchase orders and transfer orders for the selected product?'],
@@ -31,7 +32,11 @@ async function api(path, payload) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.[0]?.msg ?? 'The request failed.'));
+  if (!response.ok) {
+    const error = new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.[0]?.msg ?? 'The request failed.'));
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -114,21 +119,37 @@ async function refreshInventory() {
 
 function paintAction(action) {
   const { id: actionId, kind, payload } = action;
-  const title = kind === 'dispatch' ? `Dispatch ${number.format(payload.quantity)} units` : 'Send supplier reply';
-  const details = kind === 'dispatch'
-    ? `<p>${escape(warehouseName(payload.source))} to ${escape(warehouseName(payload.destination))} · arrives ${escape(shortDate(payload.arrival_date))}${payload.cost_cents === undefined ? '' : ` · ${money.format(payload.cost_cents / 100)} freight`}</p>`
+  const scheduling = kind === 'promotion_transfer';
+  const transfer = scheduling || kind === 'dispatch';
+  const title = transfer ? `${scheduling ? 'Schedule' : 'Dispatch'} ${number.format(payload.quantity)} units` : 'Send supplier reply';
+  const details = transfer
+    ? `<p>${scheduling ? `${escape(payload.product)}<br>` : ''}${escape(warehouseName(payload.source))} to ${escape(warehouseName(payload.destination))} · ships ${escape(shortDate(payload.ship_date))} · arrives ${escape(shortDate(payload.arrival_date))}${payload.cost_cents === undefined ? '' : ` · ${money.format(payload.cost_cents / 100)} freight`}</p>`
     : `<p>To ${escape(payload.recipient)}<br>${escape(payload.subject)}</p><pre>${escape(payload.body)}</pre>`;
-  return `<article class="action"><h3>${escape(title)}</h3>${details}<button class="button primary small" type="button" data-approve="${escape(actionId)}">${icon('shield')}${kind === 'dispatch' ? 'Approve dispatch' : 'Approve send'}</button></article>`;
+  const button = scheduling ? 'Approve transfer' : transfer ? 'Approve dispatch' : 'Approve send';
+  return `<article class="action"><h3>${escape(title)}</h3>${details}<button class="button primary small" type="button" data-approve="${escape(actionId)}">${icon('shield')}${button}</button></article>`;
+}
+
+function paintPromotion(scenario, actions) {
+  const { baseline, no_action: noAction, with_transfer: withTransfer, transfer } = scenario;
+  const rows = [['Baseline', baseline], ['Promotion alone', noAction], ['With transfer', withTransfer]];
+  const results = rows.filter(([, result]) => result).map(([label, result]) => `<tr><th scope="row">${label}</th><td>${number.format(result.promotion_missed_units)}</td><td>${number.format(result.missed_units)}</td></tr>`).join('');
+  const action = actions.find(({ payload }) => payload.scenario_id === scenario.id);
+  const callToAction = action?.status === 'applied' ? `<p class="scenario-state">${escape(action.receipt.id)} scheduled</p>`
+    : action?.status === 'stale' ? '<p class="scenario-state">Plan changed. Rerun this scenario.</p>'
+    : action?.status === 'pending' ? '<p class="scenario-state">Waiting for approval</p>'
+    : `<button class="button small" type="button" data-scenario="${escape(scenario.id)}">Prepare transfer</button>`;
+  const recommendation = transfer ? `<div class="scenario-recommendation"><p><strong>${number.format(transfer.quantity)} units</strong> from ${escape(warehouseName(transfer.source))} · arrives ${escape(shortDate(transfer.arrival_date))} · ${money.format(transfer.cost_cents / 100)} freight</p><p>${number.format(transfer.donor_headroom)} units above donor safety stock at the lowest point after dispatch.</p>${callToAction}</div>` : '';
+  return `<section class="scenario" aria-label="Promotion comparison"><h3>${escape(scenario.product)} · ${escape(scenario.destination_name)}</h3><p>+${number.format(scenario.extra_units_per_day)} units/day · ${escape(shortDate(scenario.start_date))}–${escape(shortDate(scenario.end_date))}</p><table><caption>Projected units short</caption><thead><tr><th scope="col">Scenario</th><th scope="col">During promo</th><th scope="col">Through ${escape(shortDate(scenario.through))}</th></tr></thead><tbody>${results}</tbody></table>${recommendation}</section>`;
 }
 
 function renderConversation() {
   const { turns, actions } = conversation;
   const element = $('#conversation');
   if (!turns.length) {
-    element.innerHTML = `<div class="chat-empty"><h3>What needs your attention?</h3><p>Ask about current stock or look up a supplier update.</p><div class="prompts">${suggestions.map(([label], index) => `<button type="button" class="button small" data-suggestion="${index}">${label}</button>`).join('')}</div></div>`;
+    element.innerHTML = `<div class="chat-empty"><h3>What needs your attention?</h3><div class="prompts">${suggestions.map(([label], index) => `<button type="button" class="button small" data-suggestion="${index}">${label}</button>`).join('')}</div></div>`;
   } else {
     element.innerHTML = turns.map((turn) => `<article class="message user" aria-label="You"><p>${escape(turn.message)}</p></article>
-      <article class="message agent ${turn.status === 'error' ? 'error' : ''}" aria-label="Supply agent"><p>${escape(turn.reply ?? 'Checking the workspace…')}</p>${turn.sources?.length ? `<div class="sources">${turn.sources.map((source) => `<button class="button small source-link" type="button" data-source="${escape(source.id)}">${icon('file')}${escape(source.subject)}</button>`).join('')}</div>` : ''}</article>`).join('');
+      <article class="message agent ${turn.status === 'error' ? 'error' : ''}" aria-label="Supply agent"><p>${escape(turn.reply ?? 'Checking the workspace…')}</p>${(turn.scenarios ?? []).map((scenario) => paintPromotion(scenario, actions)).join('')}${turn.sources?.length ? `<div class="sources">${turn.sources.map((source) => `<button class="button small source-link" type="button" data-source="${escape(source.id)}">${icon('file')}${escape(source.subject)}</button>`).join('')}</div>` : ''}</article>`).join('');
   }
   const approvals = $('#approvals');
   const shown = actions.filter((action) => action.status === 'pending');
@@ -180,13 +201,35 @@ async function confirmAction(button) {
   showError('#chat-error');
   try {
     const approved = await api(`/chat/${current}/actions/${button.dataset.approve}/approve`, {});
-    if (current === thread) $('#chat-status').textContent = approved.kind === 'dispatch'
-      ? `${approved.receipt.id} is in transit.` : 'Reply recorded in the demo outbox.';
+    if (current === thread) {
+      if (approved.kind === 'promotion_transfer') {
+        selectedSku = approved.payload.sku;
+        $('#chat-status').textContent = `${approved.receipt.id} scheduled.`;
+      } else $('#chat-status').textContent = approved.kind === 'dispatch'
+        ? `${approved.receipt.id} is in transit.` : 'Reply recorded in the demo outbox.';
+    }
     await refreshInventory();
     if (current === thread) await readChat();
   } catch (error) {
     button.disabled = false;
-    showError('#chat-error', error.message);
+    if (current === thread) {
+      if (error.status === 409) await readChat().catch(() => {});
+      showError('#chat-error', error.message);
+    }
+  }
+}
+
+async function prepareScenario(button) {
+  const current = thread;
+  button.disabled = true;
+  showError('#chat-error');
+  try {
+    await api(`/chat/${current}/scenarios/${button.dataset.scenario}/draft`, {});
+    if (current === thread) await readChat();
+  } catch (error) {
+    if (current === thread) showError('#chat-error', error.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -252,8 +295,10 @@ $('#new-chat').addEventListener('click', () => {
 $('#conversation').addEventListener('click', (event) => {
   const source = event.target.closest('[data-source]');
   const suggestion = event.target.closest('[data-suggestion]');
+  const scenario = event.target.closest('[data-scenario]');
   if (source) openInbox(source.dataset.source);
   if (suggestion) send(suggestions[Number(suggestion.dataset.suggestion)][1]);
+  if (scenario) prepareScenario(scenario);
 });
 $('#approvals').addEventListener('click', (event) => {
   const button = event.target.closest('[data-approve]');
