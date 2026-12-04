@@ -144,7 +144,7 @@ def plan_case(store, case_id, claim, trace, *, use_agent=True):
     return save_plan(store, case_id, snapshot, result, trace)
 
 
-def ingest(store, body, source_id, *, use_agent=True):
+def ingest(store, body, source_id, *, use_agent=True, supplier_mail_id=None):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         existing = db.execute('SELECT cases.id, messages.body FROM cases JOIN messages ON messages.id = cases.message_id WHERE source_id = ?',
@@ -157,6 +157,8 @@ def ingest(store, body, source_id, *, use_agent=True):
         as_of = date.fromisoformat(db.execute('SELECT as_of FROM plan').fetchone()['as_of'])
         db.execute('INSERT INTO messages (id, source_id, body) VALUES (?, ?, ?)', (message_id, source_id, body))
         db.execute("INSERT INTO cases (id, message_id, status) VALUES (?, ?, 'processing')", (case_id, message_id))
+        if supplier_mail_id:
+            db.execute('INSERT INTO case_mail_sources VALUES (?, ?)', (case_id, supplier_mail_id))
 
     trace = []
     started = perf_counter()

@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS lanes (source TEXT NOT NULL REFERENCES warehouses(id)
 CREATE TABLE IF NOT EXISTS purchase_orders (id TEXT PRIMARY KEY, number TEXT NOT NULL, line TEXT NOT NULL, supplier TEXT NOT NULL,
   sku TEXT NOT NULL, warehouse TEXT NOT NULL REFERENCES warehouses(id), quantity INTEGER NOT NULL, eta TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS catalog (sku TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS catalog_aliases (sku TEXT NOT NULL REFERENCES catalog(sku), alias TEXT NOT NULL,
+  PRIMARY KEY (sku, alias));
 CREATE TABLE IF NOT EXISTS sku_stock (sku TEXT NOT NULL REFERENCES catalog(sku), warehouse TEXT NOT NULL REFERENCES warehouses(id),
   opening INTEGER NOT NULL, floor INTEGER NOT NULL, daily_demand INTEGER NOT NULL, PRIMARY KEY (sku, warehouse));
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
@@ -35,6 +37,8 @@ CREATE TABLE IF NOT EXISTS dispatches (transfer_id TEXT PRIMARY KEY REFERENCES t
   dispatched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS supplier_mail (id TEXT PRIMARY KEY, sender TEXT NOT NULL, subject TEXT NOT NULL,
   body TEXT NOT NULL, received_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS case_mail_sources (case_id TEXT PRIMARY KEY REFERENCES cases(id),
+  supplier_mail_id TEXT NOT NULL REFERENCES supplier_mail(id));
 CREATE TABLE IF NOT EXISTS chat_threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS chat_turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES chat_threads(id),
   message TEXT NOT NULL, reply TEXT, status TEXT NOT NULL, sources TEXT NOT NULL DEFAULT '[]',
@@ -69,6 +73,9 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             mailbox = json.loads((ROOT / 'fixtures' / 'mailbox.json').read_text(encoding='utf-8'))
             db.executemany('INSERT OR IGNORE INTO supplier_mail VALUES (:id, :sender, :subject, :body, :received_at)', mailbox)
+            db.execute('''INSERT OR IGNORE INTO case_mail_sources SELECT cases.id, supplier_mail.id FROM cases
+                       JOIN messages ON messages.id = cases.message_id JOIN supplier_mail ON supplier_mail.body = messages.body
+                       WHERE messages.source_id LIKE 'chat:%' AND instr(messages.source_id, ':' || supplier_mail.id || ':v') > 0''')
             if db.execute('SELECT id FROM plan').fetchone():
                 seed_catalog(db)
                 return
@@ -93,11 +100,19 @@ def seed_catalog(db):
     values = json.loads((ROOT / 'fixtures' / 'catalog.json').read_text(encoding='utf-8'))
     for product in values:
         db.execute('INSERT OR IGNORE INTO catalog VALUES (:sku, :name)', product)
+        db.executemany('INSERT OR IGNORE INTO catalog_aliases VALUES (?, ?)',
+                       ((product['sku'], alias) for alias in product['aliases']))
+        if 'purchase' not in product:
+            continue
         db.executemany('INSERT OR IGNORE INTO sku_stock VALUES (:sku, :id, :opening, :floor, :daily_demand)',
                        ({**warehouse, 'sku': product['sku']} for warehouse in product['warehouses']))
         db.execute('''INSERT OR IGNORE INTO purchase_orders VALUES
                    (:id, :number, :line, :supplier, :sku, :warehouse, :quantity, :eta)''',
                    {**product['purchase'], 'sku': product['sku']})
+
+
+def catalog_products(db, primary_sku):
+    return [dict(row) for row in db.execute('SELECT * FROM catalog ORDER BY (sku = ?) DESC, name', (primary_sku,))]
 
 
 def stock_locations(db, sku, primary_sku):

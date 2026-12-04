@@ -18,7 +18,7 @@ class Workspace(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', {'OPENAI_API_KEY': ''}))
         self.enterContext(patch('transferdesk.chat.extractor_mode', return_value='stub-model'))
 
-    def chat(self, message, tools, thread=None):
+    def chat(self, message, tools, thread=None, view_sku=None):
         def response(messages, **settings):
             self.assertFalse(settings['parallel_tool_calls'])
             if not steps:
@@ -32,7 +32,7 @@ class Workspace(unittest.TestCase):
         steps = list(tools)
         with patch('transferdesk.chat.chat_message', side_effect=response):
             response = self.client.post(f'/chat/{thread or self.thread}/turns',
-                                        json={'turn_id': uuid4().hex, 'message': message})
+                                        json={'turn_id': uuid4().hex, 'message': message, 'view_sku': view_sku})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertFalse(steps)
         return response.json()
@@ -129,3 +129,34 @@ class Workspace(unittest.TestCase):
         self.assertTrue(any(day['unmet'] for day in chocolate['projection']['warehouses']['EWR']))
         self.assertEqual(baseline['projection']['warehouses']['EWR'][0]['stock'], 150)
         self.assertEqual(self.client.get('/inventory?sku=MISSING').status_code, 404)
+
+    def test_named_product_order_lookup_overrides_the_dashboard_selection(self):
+        state = self.chat('Do we have any orders for creatine monohydrate?',
+                          [('read_supply_orders', {'sku': 'default'})], view_sku='WHEY-VAN')
+        turn = state['turns'][0]
+        self.assertEqual(turn['status'], 'complete')
+        self.assertIn('PO 2736', turn['reply'])
+        self.assertIn('180 units', turn['reply'])
+        self.assertIn('Dec 14', turn['reply'])
+        self.assertNotIn('PO 2724', turn['reply'])
+        followup = self.chat('What is the ETA for that order?', [('read_supply_orders', {'sku': 'default'})],
+                             view_sku='WHEY-VAN')
+        self.assertIn('PO 2736', followup['turns'][-1]['reply'])
+
+    def test_ambiguous_and_unknown_order_products_do_not_fall_back_to_vanilla(self):
+        ambiguous = self.chat('Do we have open orders for whey protein?', [], view_sku='WHEY-VAN')
+        self.assertIn('Which product', ambiguous['turns'][-1]['reply'])
+        unknown = self.chat('Do we have open orders for oat protein?', [], view_sku='WHEY-VAN')
+        self.assertIn('catalog name or SKU', unknown['turns'][-1]['reply'])
+
+    def test_reanalyzing_an_old_confirmation_keeps_the_newest_supplier_eta(self):
+        self.draft_dispatch()
+        self.chat('Analyze the original confirmation.', [
+            ('search_inbox', {'query': '2724'}),
+            ('read_email', {'message_id': 'mail-2724-confirm'}),
+            ('analyze_delay', {'message_id': 'mail-2724-confirm'}),
+        ])
+        order = self.client.get('/inventory?sku=WHEY-VAN').json()['purchase_orders'][0]
+        self.assertEqual(order['eta'], '2026-12-06')
+        self.assertEqual(order['expected_eta'], '2026-12-13')
+        self.assertEqual(order['eta_source'], 'supplier_update')

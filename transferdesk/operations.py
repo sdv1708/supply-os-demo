@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from .planning import project
-from .store import snapshot_for, stock_locations
+from .store import catalog_products, snapshot_for, stock_locations
 from .workflow import StaleProposal, schedule_transfer
 
 
@@ -13,10 +13,42 @@ class ActionConflict(Exception):
     pass
 
 
+def catalog_matches(store, query):
+    normalized = ' '.join(re.findall(r'[a-z0-9]+', query.casefold()))
+    with store.connect() as db:
+        labels = db.execute('''SELECT sku, name, name AS term FROM catalog UNION ALL SELECT sku, name, sku FROM catalog
+                         UNION ALL SELECT catalog.sku, name, alias FROM catalog JOIN catalog_aliases USING (sku)''').fetchall()
+    matches = []
+    for row in labels:
+        term = ' '.join(re.findall(r'[a-z0-9]+', row['term'].casefold()))
+        matches.extend((hit.start(), hit.end(), row['sku'], row['name'])
+                       for hit in re.finditer(r'\b' + re.escape(term) + r'\b', normalized))
+    strongest = [match for match in matches if not any(
+        other[0] <= match[0] and match[1] <= other[1] and (other[0], other[1]) != (match[0], match[1]) for other in matches
+    )]
+    products = {sku: {'sku': sku, 'name': name} for _, _, sku, name in strongest}
+    locations = {(start, end) for start, end, _, _ in strongest}
+    ambiguous = any(len({sku for a, b, sku, _ in strongest if a == start and b == end}) > 1 for start, end in locations)
+    return {'products': list(products.values()), 'ambiguous': ambiguous}
+
+
+def purchase_orders_for(db, sku):
+    rows = db.execute('''SELECT purchase_orders.*, COALESCE((
+                       SELECT json_extract(cases.claim, '$.new_eta') FROM cases JOIN matches ON matches.case_id = cases.id
+                       JOIN messages ON messages.id = cases.message_id
+                       LEFT JOIN case_mail_sources ON case_mail_sources.case_id = cases.id
+                       LEFT JOIN supplier_mail ON supplier_mail.id = case_mail_sources.supplier_mail_id
+                       WHERE json_extract(matches.snapshot, '$.purchase_order.id') = purchase_orders.id
+                       AND json_extract(cases.claim, '$.intent') = 'eta_update'
+                       AND json_extract(cases.claim, '$.new_eta') IS NOT NULL
+                       ORDER BY COALESCE(julianday(supplier_mail.received_at), julianday(messages.received_at)) DESC, cases.rowid DESC LIMIT 1
+                     ), purchase_orders.eta) AS expected_eta FROM purchase_orders WHERE sku = ? ORDER BY expected_eta''', (sku,))
+    return [{**dict(row), 'status': 'open', 'eta_source': 'supplier_update' if row['expected_eta'] != row['eta'] else 'purchase_order'} for row in rows]
+
+
 def inventory_snapshot(db, sku=None, *, projections=False):
     plan = dict(db.execute('SELECT as_of, through, version, sku, item_name FROM plan').fetchone())
-    catalog = [{'sku': plan['sku'], 'name': plan['item_name']},
-               *(dict(row) for row in db.execute('SELECT * FROM catalog ORDER BY name'))]
+    catalog = catalog_products(db, plan['sku'])
     selected = next((product for product in catalog if product['sku'] == (sku or plan['sku']).upper()), None)
     if not selected:
         raise LookupError('Product was not found in inventory.')
@@ -31,18 +63,15 @@ def inventory_snapshot(db, sku=None, *, projections=False):
         inbound = sum(row['quantity'] for row in transfers if row['destination'] == location['id'] and row['dispatched_at'])
         warehouses.append({**dict(location), 'on_hand': on_hand, 'reserved': reserved,
                            'available': on_hand - reserved, 'in_transit': inbound})
-    inbound_pos = [dict(row) for row in db.execute('SELECT * FROM purchase_orders WHERE sku = ? ORDER BY eta', (selected_sku,))]
+    inbound_pos = purchase_orders_for(db, selected_sku)
     result = {'plan': {**plan, 'sku': selected_sku, 'item_name': selected['name']}, 'catalog': catalog,
               'warehouses': warehouses, 'transfers': transfers, 'purchase_orders': inbound_pos,
               'refreshed_at': datetime.now(UTC).isoformat()}
     if projections and inbound_pos:
         purchase = inbound_pos[0]
         scenario = snapshot_for(db, purchase)
-        scenario['purchase_orders'] = inbound_pos
-        update = db.execute('''SELECT json_extract(cases.claim, '$.new_eta') AS eta FROM cases JOIN matches ON matches.case_id = cases.id
-                  WHERE json_extract(matches.snapshot, '$.purchase_order.id') = ?
-                  AND json_extract(cases.claim, '$.intent') = 'eta_update' ORDER BY cases.rowid DESC LIMIT 1''', (purchase['id'],)).fetchone()
-        eta = update['eta'] if update and update['eta'] else purchase['eta']
+        scenario['purchase_orders'] = [{**inbound, 'eta': inbound['expected_eta']} for inbound in inbound_pos]
+        eta = purchase['expected_eta']
         result['projection'] = {'warehouses': project(scenario, eta), 'eta': eta, 'po': purchase['number'],
                                 'revised': eta != purchase['eta']}
     return result
@@ -52,6 +81,19 @@ def read_inventory(store, sku=None, *, projections=False):
     with store.connect() as db:
         db.execute('BEGIN')
         return inventory_snapshot(db, sku, projections=projections)
+
+
+def read_supply_orders(store, sku):
+    current = read_inventory(store, sku)
+    locations = {row['id']: row['name'] for row in current['warehouses']}
+    return {
+        'product': {'sku': current['plan']['sku'], 'name': current['plan']['item_name']},
+        'as_of': current['refreshed_at'],
+        'purchase_orders': [{**row, 'destination': locations[row['warehouse']]} for row in current['purchase_orders']],
+        'transfer_orders': [{**row, 'status': 'in transit' if row['dispatched_at'] else 'scheduled',
+                             'origin': locations[row['source']], 'destination_name': locations[row['destination']]}
+                            for row in current['transfers']],
+    }
 
 
 def mailbox(store, query=None):

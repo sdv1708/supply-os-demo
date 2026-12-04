@@ -6,6 +6,8 @@ The dashboard reads opening stock, reserved units, and dispatched movements from
 
 The floating chat persists its conversation and the IDs of retrieved evidence and tool results. The planner can ask about previously retrieved mail in a follow-up or ask the agent to look up the current dashboard product. The agent searches the seeded or manually imported supplier mailbox, opens retrieved emails, and reuses the transfer simulator. Source emails are linked from responses. Chat displays approvals only while pending. Technical tool activity is available through a diagnostic endpoint. Manual email analysis remains accessible through the inbox.
 
+The SQLite catalog includes canonical SKUs, product names, and aliases. An explicit product match governs the scope of `read_inventory` and `read_supply_orders`, ahead of the selected dashboard product. Direct order questions use a fresh order lookup. Ambiguous aliases prompt clarification. The dashboard and chat read the same open purchase orders and transfer orders. Supplier ETA precedence uses the original message receipt time when available. Reading a supplier update leaves the ERP PO date in place as a separate value.
+
 `draft_dispatch` and `draft_supplier_reply` create durable approval requests. A dispatch request binds a reviewed transfer or scenario to the current plan. An email reply binds the reviewed body and subject to the sender of a retrieved email. Approval is an explicit browser action. The SQLite transaction validates the request and applies the dispatch or writes one email into the demo outbox. A retry returns the saved receipt. Chat interacts with the demo records through these tools. External ERP and mail delivery need a connector and credentials.
 
 | Workspace API | Behavior |

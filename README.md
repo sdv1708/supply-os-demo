@@ -2,6 +2,8 @@
 
 Transfer Desk is a supply operations workspace. A dashboard reads current stock, reservations, and in-transit transfers from SQLite, and plots projected inventory for four sample SKUs. The **Supply agent** opens in a floating chat panel. It searches the supplier inbox, reads source messages, checks inventory and delay scenarios, and prepares actions for review. Approved dispatches post to the mock ERP and change inventory. Approved replies are written to the demo outbox.
 
+The product catalog, open purchase orders, transfer orders, and inventory balances all come from SQLite. Chat resolves named products or aliases before looking up current order data. A named SKU takes priority over the product shown on the dashboard. Open supply orders show inbound quantities, destinations, and ETAs, with scheduled and in-transit transfers distinguished from supplier purchase orders.
+
 ## Run locally
 
 ```powershell

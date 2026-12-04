@@ -11,6 +11,7 @@ const shortDate = (day) => date.format(new Date(day.length === 10 ? `${day}T12:0
 const suggestions = [
   ['Check a supplier delay', 'Find the latest supplier update for PO 2724 and tell me what is at risk. Prepare a dispatch for approval if a new transfer can help or if a transfer covering this shortage is already scheduled.'],
   ['Check current stock', 'How many units are on hand, available, and in transit by warehouse right now?'],
+  ['Check open orders', 'What are the latest open purchase orders and transfer orders for the selected product?'],
   ['Draft a supplier reply', 'Find the latest update for PO 2724 and draft a reply confirming we received the new date.'],
 ];
 
@@ -50,7 +51,7 @@ function warehouseBars(warehouses) {
     const parts = [['Available', row.available, '#b6d3f4'], ['Reserved', row.reserved, '#809dc7'], ['In transit', row.in_transit, '#f3cc91']];
     const legend = parts.map(([label, value, color]) => `<span><i style="--series:${color}"></i>${number.format(value)} ${label.toLowerCase()}</span>`).join('');
     const bars = parts.filter(([, value]) => value > 0).map(([, value, color]) => `<span class="stock-segment" style="width:${value / scale * 100}%;--series:${color}"></span>`).join('');
-    return `<div class="stock-bar"><header><strong>${escape(row.name)}</strong><span class="muted">${number.format(row.on_hand)} on hand</span></header><div class="stock-rail" aria-hidden="true">${bars}</div><p class="stock-detail">${legend}</p></div>`;
+    return `<div class="stock-bar"><header><strong>${escape(row.name)}</strong><span class="muted">${number.format(row.on_hand)} on hand · ${number.format(row.floor)} safety stock</span></header><div class="stock-rail" aria-hidden="true">${bars}</div><p class="stock-detail">${legend}</p></div>`;
   }).join('');
 }
 
@@ -78,7 +79,7 @@ function projectionChart(data) {
 
 function updateInventory(data) {
   inventory = data;
-  const { warehouses, plan, transfers, catalog } = data;
+  const { warehouses, plan, transfers, catalog, purchase_orders: purchaseOrders } = data;
   const selector = $('#product');
   if (selector.options.length !== catalog.length) {
     selector.innerHTML = catalog.map((item) => `<option value="${escape(item.sku)}">${escape(item.name)}</option>`).join('');
@@ -93,8 +94,9 @@ function updateInventory(data) {
   $('#warehouse-stock').innerHTML = warehouseBars(warehouses);
   $('#forecast-window').textContent = `${shortDate(plan.as_of)}–${shortDate(plan.through)}`;
   $('#forecast').innerHTML = projectionChart(data);
-  $('#transfers').innerHTML = transfers.length ? transfers.map((transfer) => `<div class="transfer-item"><div><p><strong>${escape(transfer.id)}</strong> · ${number.format(transfer.quantity)} units</p><p class="context">${escape(warehouseName(transfer.source))} to ${escape(warehouseName(transfer.destination))} · arrives ${escape(shortDate(transfer.arrival_date))}</p></div><span class="status ${transfer.dispatched_at ? 'good' : ''}">${transfer.dispatched_at ? 'In transit' : 'Scheduled'}</span></div>`).join('')
-    : '<p class="empty-copy">No stock transfers are scheduled.</p>';
+  const purchases = purchaseOrders.map((order) => `<div class="transfer-item"><div><p><strong>PO ${escape(order.number)}</strong> · ${number.format(order.quantity)} units</p><p class="context">${escape(order.supplier)} to ${escape(warehouseName(order.warehouse))} · ${order.eta_source === 'supplier_update' ? 'Supplier ETA' : 'ETA'} ${escape(shortDate(order.expected_eta))}</p></div><span class="status">Open</span></div>`).join('');
+  const moves = transfers.map((transfer) => `<div class="transfer-item"><div><p><strong>${escape(transfer.id)}</strong> · ${number.format(transfer.quantity)} units</p><p class="context">${escape(warehouseName(transfer.source))} to ${escape(warehouseName(transfer.destination))} · ETA ${escape(shortDate(transfer.arrival_date))}</p></div><span class="status ${transfer.dispatched_at ? 'good' : ''}">${transfer.dispatched_at ? 'In transit' : 'Scheduled'}</span></div>`).join('');
+  $('#supply-orders').innerHTML = `<div><h3>Purchase orders</h3>${purchases || '<p class="empty-copy">0 open purchase orders</p>'}</div><div><h3>Transfer orders</h3>${moves || '<p class="empty-copy">0 scheduled or in transit</p>'}</div>`;
 }
 
 async function refreshInventory() {

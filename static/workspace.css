@@ -29,6 +29,9 @@
 .transfer-item + .transfer-item { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
 .transfer-item p { margin: 0; }
 .transfer-item .context { margin: 3px 0 0; font-size: 12px; }
+.supply-orders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.supply-orders h3 { font-size: 13px; font-weight: 620; margin: 0 0 8px; color: var(--secondary); }
+.supply-orders p { font-size: 13px; }
 .agent-launcher { position: fixed; z-index: 4; right: 25px; bottom: 23px; min-height: 43px; box-shadow: 0 8px 28px #0007; }
 #pending-count { font-size: 11px; border-radius: 9px; padding: 0 5px; background: #263b50; color: var(--text); }
 .chat-panel { display: flex; flex-direction: column; }
@@ -80,6 +83,7 @@ dialog::backdrop { background: #0e1216bf; }
 }
 @media (max-width: 470px) {
   .desk-workspace .intro { align-items: flex-start; }
+  .supply-orders { grid-template-columns: minmax(0,1fr); gap: 14px; }
   .stock-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .stock-metrics div:nth-child(3) { border-left: 0; }
   .stock-metrics div:nth-child(n+3) { border-top: 1px solid var(--border); }
