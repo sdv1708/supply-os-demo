@@ -4,8 +4,9 @@ from time import perf_counter
 from uuid import uuid4
 
 from .extraction import ExtractionError, extract, extractor_mode
-from .planning import simulate_delay as calculate_delay
+from .planning import select_option, simulate_delay as calculate_delay
 from .store import snapshot_for
+from .tool_agent import ToolCallError, TransferAgent, simulation_summary, tool
 
 
 class StaleProposal(Exception):
@@ -53,6 +54,96 @@ def add_trace(trace, step, outcome, started, **details):
     trace.append({'step': step, 'outcome': outcome, 'ms': round((perf_counter() - started) * 1000, 2), **details})
 
 
+def request_tool(agent, trace, *tools):
+    started = perf_counter()
+    try:
+        name, arguments, call_id = agent.choose(*tools)
+    except ToolCallError:
+        add_trace(trace, 'Model tool selection', 'tool_error', started, mode=extractor_mode())
+        raise
+    details = {'actor': 'model', 'mode': extractor_mode(), 'call_id': call_id}
+    if name == 'request_review':
+        add_trace(trace, name, 'needs_review', started, **details)
+    return name, arguments, started, details
+
+
+def save_plan(store, case_id, snapshot, result, trace, *, review_note=None):
+    outcome = result['outcome'] if review_note is None else 'needs_review'
+    if review_note:
+        result = {**result, 'draft': None, 'mitigated': None, 'selected_option': None,
+                  'remaining_shortage': result['delayed_shortage'], 'units_avoided': 0}
+    with store.connect() as db:
+        db.execute('INSERT INTO scenarios VALUES (?, ?)', (case_id, json.dumps(result)))
+        if result['draft']:
+            db.execute('INSERT INTO proposals VALUES (?, ?, 1, ?, ?)',
+                       (uuid4().hex, case_id, snapshot['version'], json.dumps(result['draft'])))
+        db.execute('UPDATE cases SET status = ?, note = ?, trace = ? WHERE id = ?',
+                   (outcome, review_note or OUTCOMES[outcome], json.dumps(trace), case_id))
+    return case_id
+
+
+def plan_case(store, case_id, claim, trace):
+    agent = TransferAgent(case_id, claim) if extractor_mode() != 'local rules' else None
+    started, details = perf_counter(), {'actor': 'backend'}
+    try:
+        if agent:
+            name, arguments, started, details = request_tool(agent, trace, tool(
+                'match_purchase_order', 'Resolve the validated notice to one purchase order in the current plan.', notice_id=[case_id],
+            ))
+            if name == 'request_review':
+                return finish(store, case_id, 'needs_review', 'The agent requested a review before matching the order.', trace)
+            case_reference = arguments['notice_id']
+        else:
+            case_reference = case_id
+
+        match = match_purchase_order(store, case_reference)
+        add_trace(trace, 'match_purchase_order', match['status'], started, po_line=match.get('po_line'), **details)
+        if match['status'] != 'matched':
+            return finish(store, case_id, 'needs_review', 'The claim could not be matched to one purchase-order line.', trace)
+
+        started = perf_counter()
+        if agent:
+            agent.return_result(match)
+            name, arguments, started, details = request_tool(agent, trace, tool(
+                'simulate_delay', 'Measure unmet demand and compare feasible transfer times against keeping the plan.',
+                match_id=[match['match_id']],
+            ))
+            if name == 'request_review':
+                return finish(store, case_id, 'needs_review', 'The agent requested a review before running the simulation.', trace)
+            match_reference = arguments['match_id']
+        else:
+            match_reference = match['match_id']
+
+        snapshot, result = simulate_delay(store, match_reference)
+        add_trace(trace, 'simulate_delay', result['outcome'], started, plan_version=snapshot['version'], **details)
+
+        if agent:
+            agent.return_result(simulation_summary(result))
+            if result['options']:
+                decision_tools = [tool('draft_transfer', 'Draft the selected feasible option for human approval. This tool cannot create an order.',
+                                       option_id=[option['id'] for option in result['options']])]
+            elif result['outcome'] == 'outside_horizon':
+                decision_tools = []
+            else:
+                decision_tools = [tool('keep_current_plan', 'Close the analysis with the existing plan and the simulation’s reason.')]
+            name, arguments, started, details = request_tool(agent, trace, *decision_tools)
+            if name == 'request_review':
+                return save_plan(store, case_id, snapshot, result, trace,
+                                 review_note=f"{OUTCOMES[result['outcome']]} The agent requested review.")
+            if name == 'draft_transfer':
+                selected = next(option for option in result['options'] if option['id'] == arguments['option_id'])
+                if selected['id'] != result['selected_option']:
+                    add_trace(trace, name, 'policy_review', started, option=selected['id'], **details)
+                    return save_plan(store, case_id, snapshot, result, trace,
+                                     review_note='The agent’s choice differed from the configured service and cost priorities.')
+                result = select_option(result, selected)
+            add_trace(trace, name, result['outcome'], started, option=result['selected_option'], **details)
+    except ToolCallError as exc:
+        return finish(store, case_id, 'analysis_failed', str(exc), trace)
+
+    return save_plan(store, case_id, snapshot, result, trace)
+
+
 def ingest(store, body, source_id):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -80,24 +171,7 @@ def ingest(store, body, source_id):
     if claim.intent != 'eta_update':
         return finish(store, case_id, claim.intent, claim.reason, trace)
 
-    started = perf_counter()
-    match = match_purchase_order(store, case_id)
-    add_trace(trace, 'match_purchase_order', match['status'], started, po_line=match.get('po_line'))
-    if match['status'] != 'matched':
-        return finish(store, case_id, 'needs_review', 'The claim could not be matched to one purchase-order line.', trace)
-
-    started = perf_counter()
-    snapshot, result = simulate_delay(store, match['match_id'])
-    outcome = result['outcome']
-    add_trace(trace, 'simulate_delay', outcome, started, plan_version=snapshot['version'])
-    with store.connect() as db:
-        db.execute('INSERT INTO scenarios VALUES (?, ?)', (case_id, json.dumps(result)))
-        if result['draft']:
-            db.execute('INSERT INTO proposals VALUES (?, ?, 1, ?, ?)',
-                       (uuid4().hex, case_id, snapshot['version'], json.dumps(result['draft'])))
-        db.execute('UPDATE cases SET status = ?, note = ?, trace = ? WHERE id = ?',
-                   (outcome, OUTCOMES[outcome], json.dumps(trace), case_id))
-    return case_id
+    return plan_case(store, case_id, claim, trace)
 
 
 def finish(store, case_id, status, note, trace):

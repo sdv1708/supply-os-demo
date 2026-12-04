@@ -29,11 +29,57 @@ def project(snapshot, eta, draft=None):
     return series
 
 
-def simulate_delay(snapshot, new_eta):
+def select_option(result, selected):
+    return {**result, 'outcome': 'transfer_ready', 'selected_option': selected['id'],
+            'draft': selected['draft'], 'mitigated': selected['projection'],
+            'remaining_shortage': selected['remaining_shortage'], 'units_avoided': selected['units_avoided']}
+
+
+def transfer_option(snapshot, new_eta, delayed, extra_shortage, ship, option_id):
     purchase = snapshot["purchase_order"]
     destination = purchase["warehouse"]
     lane = snapshot["lane"]
     source = lane["source"]
+
+    def shortage(projection):
+        return sum(row['unmet'] for row in projection[destination])
+
+    arrival = (ship + timedelta(days=lane['lead_days'])).isoformat()
+    floor = next(warehouse['floor'] for warehouse in snapshot['warehouses'] if warehouse['id'] == source)
+    donor_rows = [row for row in delayed[source] if row['date'] >= ship.isoformat()]
+    if not donor_rows or any(row['unmet'] or row['movement_gap'] for row in donor_rows):
+        return None
+    cap = min(extra_shortage, min(row['stock'] - floor for row in donor_rows))
+    if cap <= 0 or not any(row['unmet'] and row['date'] >= arrival for row in delayed[destination]):
+        return None
+
+    draft = {'source': source, 'destination': destination, 'sku': purchase['sku'],
+             'po_line_id': purchase['id'], 'ship_date': ship.isoformat(), 'arrival_date': arrival}
+
+    def with_quantity(quantity):
+        return project(snapshot, new_eta, {**draft, 'quantity': quantity})
+
+    delayed_shortage = shortage(delayed)
+    best = shortage(with_quantity(cap))
+    if best >= delayed_shortage:
+        return None
+    low, high = 1, cap
+    while low < high:
+        middle = (low + high) // 2
+        if shortage(with_quantity(middle)) <= best:
+            high = middle
+        else:
+            low = middle + 1
+    projection = with_quantity(low)
+    donor_after_dispatch = [row for row in projection[source] if row['date'] >= ship.isoformat()]
+    return {'id': option_id, 'projection': projection, 'remaining_shortage': best, 'units_avoided': delayed_shortage - best,
+            'draft': {**draft, 'quantity': low, 'cost_cents': low * lane['unit_cents'],
+                      'donor_headroom': min(row['stock'] - floor for row in donor_after_dispatch)}}
+
+
+def simulate_delay(snapshot, new_eta):
+    purchase = snapshot['purchase_order']
+    destination = purchase['warehouse']
     original = project(snapshot, purchase["eta"])
     delayed = project(snapshot, new_eta)
 
@@ -49,7 +95,7 @@ def simulate_delay(snapshot, new_eta):
         "original_shortage": original_short, "delayed_shortage": delayed_short,
         "remaining_shortage": delayed_short, "units_avoided": 0, "risk_dates": dates,
         "existing_transfers": [move for move in snapshot["transfers"] if move["po_line_id"] == purchase["id"]],
-        "draft": None,
+        "draft": None, "selected_option": None, "options": [],
     }
     if new_eta > snapshot["through"]:
         return {**result, "outcome": "outside_horizon"}
@@ -58,38 +104,14 @@ def simulate_delay(snapshot, new_eta):
         outcome = "already_covered" if result["existing_transfers"] and not delayed_short else "no_impact"
         return {**result, "outcome": outcome}
 
-    ship = date.fromisoformat(snapshot["as_of"])
-    arrival = (ship + timedelta(days=lane["lead_days"])).isoformat()
-    floor = next(warehouse["floor"] for warehouse in snapshot["warehouses"] if warehouse["id"] == source)
-    donor_rows = delayed[source]
-    donor_can_serve = all(row["unmet"] == 0 and row["movement_gap"] == 0 for row in donor_rows)
-    donor_headroom = min(row["stock"] - floor for row in donor_rows) if donor_can_serve else 0
-    cap = min(extra_shortage, max(0, donor_headroom))
-    if not cap or not any(row["unmet"] and row["date"] >= arrival for row in delayed[destination]):
-        return {**result, "outcome": "no_feasible_transfer"}
-
-    draft = {
-        "source": source, "destination": destination, "sku": purchase["sku"],
-        "po_line_id": purchase["id"], "ship_date": ship.isoformat(), "arrival_date": arrival,
-    }
-
-    def with_quantity(quantity):
-        return project(snapshot, new_eta, {**draft, "quantity": quantity})
-
-    best = shortage(with_quantity(cap))
-    if best >= delayed_short:
-        return {**result, "outcome": "no_feasible_transfer"}
-    low, high = 1, cap
-    while low < high:
-        middle = (low + high) // 2
-        if shortage(with_quantity(middle)) <= best:
-            high = middle
-        else:
-            low = middle + 1
-    mitigated = with_quantity(low)
-    return {
-        **result, "outcome": "transfer_ready", "mitigated": mitigated,
-        "units_avoided": delayed_short - best, "remaining_shortage": best,
-        "draft": {**draft, "quantity": low, "cost_cents": low * lane["unit_cents"],
-                  "donor_headroom": min(row["stock"] - floor for row in mitigated[source])},
-    }
+    first = date.fromisoformat(snapshot['as_of'])
+    reaction = date.fromisoformat(dates[0]) if dates else first
+    timings = [('ship_now', first)]
+    if reaction > first:
+        timings.append(('ship_at_first_shortage', reaction))
+    options = [option for label, ship in timings
+               if (option := transfer_option(snapshot, new_eta, delayed, extra_shortage, ship, label))]
+    if not options:
+        return {**result, 'outcome': 'no_feasible_transfer'}
+    options.sort(key=lambda option: (option['remaining_shortage'], option['draft']['cost_cents'], option['draft']['ship_date']))
+    return select_option({**result, 'options': options}, options[0])

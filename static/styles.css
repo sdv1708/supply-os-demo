@@ -104,6 +104,15 @@ textarea::placeholder { color: var(--muted); }
 .draft-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: start; }
 .draft-head h3 { margin: 0; font-size: 16px; font-weight: 610; }
 .draft-head p { margin: 5px 0 0; }
+.decision-title { margin: 0 0 7px; font-size: 16px; font-weight: 610; }
+.options { width: 100%; border-collapse: collapse; text-align: right; font-size: 13px; margin: 13px 0; font-variant-numeric: tabular-nums; }
+.options caption { text-align: left; padding: 0 0 8px; font-weight: 620; }
+.options th, .options td { padding: 7px 9px; border-bottom: 1px solid var(--border); }
+.options thead th { color: var(--muted); font-size: 12px; font-weight: 550; }
+.options th:first-child { text-align: left; }
+.options tbody th { font-weight: 530; }
+.options tr.selected { background: #202d39; }
+.options .selected th span { color: var(--blue); margin-left: 4px; font-size: 11px; }
 .draft-id { color: var(--green); font-size: 14px; }
 .draft-facts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin: 14px 0 12px; }
 .draft-facts div { padding: 8px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--subtle); }
@@ -130,6 +139,7 @@ textarea::placeholder { color: var(--muted); }
   .top-label, .bar-separator { display: none; }
   .top-right { gap: 8px; font-size: 11px; }
   .draft-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .options th, .options td { padding-inline: 4px; }
   .metric { padding-inline: 8px; }
   .metric strong { font-size: 16px; }
   .pad, .panel-head { padding-inline: 12px; }

@@ -10,6 +10,7 @@ const statuses = {
   no_feasible_transfer: ['No feasible transfer', 'review'], outside_horizon: ['Outside planning horizon', 'review'],
   analysis_failed: ['Analysis failed', 'review'], processing: ['Analyzing', ''], stale: ['Plan changed', 'review'],
 };
+const optionNames = { ship_now: 'Ship now', ship_at_first_shortage: 'Wait until first shortage' };
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character]);
@@ -46,7 +47,8 @@ function renderTrace(trace) {
   $('#trace').innerHTML = trace.length ? trace.map((entry) => {
     const label = entry.step.replaceAll('_', ' ');
     const outcome = (statuses[entry.outcome]?.[0] ?? entry.outcome.replaceAll('_', ' ')).toLowerCase();
-    const details = [entry.mode ?? outcome, `${entry.ms} ms`].join(' · ');
+    const actor = entry.actor === 'model' ? 'AI tool call' : entry.mode;
+    const details = [actor, outcome, `${entry.ms} ms`].filter(Boolean).join(' · ');
     return `<div class="trace-step">${icon('history')}<span>${escape(label)}</span><span class="trace-outcome">${escape(details)}</span></div>`;
   }).join('') : '<p class="trace-empty">Analysis steps appear here after you submit a message.</p>';
 }
@@ -92,16 +94,27 @@ function renderImpact(current) {
     <p class="impact-note">${escape(current.note)}${risk}</p>`;
 }
 
+function renderOptions(result) {
+  if (!result?.options?.length) return '';
+  const options = [{ id: 'keep', remaining_shortage: result.delayed_shortage, draft: { quantity: 0, cost_cents: 0 } }, ...result.options];
+  return `<table class="options"><caption>Options compared</caption>
+    <thead><tr><th scope="col">Action</th><th scope="col">Transfer units</th><th scope="col">Unmet units</th><th scope="col">Freight</th></tr></thead>
+    <tbody>${options.map((option) => `<tr class="${option.id === result.selected_option ? 'selected' : ''}">
+      <th scope="row">${escape(optionNames[option.id] ?? 'Keep current plan')}${option.id === result.selected_option ? ' <span>Selected</span>' : ''}</th>
+      <td>${formatUnits(option.draft.quantity)}</td><td>${formatUnits(option.remaining_shortage)}</td><td>${currency.format(option.draft.cost_cents / 100)}</td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
 function renderOrder(current) {
   const panel = $('#decision');
   const label = $('#decision-state');
   const draft = current.draft;
   if (!draft) {
     const existing = current.result?.existing_transfers ?? [];
-    label.textContent = current.status === 'already_covered' ? 'Existing transfer' : 'No draft';
+    label.textContent = current.status === 'already_covered' ? 'Keep current plan' : 'No transfer drafted';
     panel.innerHTML = existing.length && current.status === 'already_covered'
-      ? `<p class="empty-copy"><strong class="draft-id">${escape(existing.map((order) => order.id).join(', '))}</strong> already supplies this inventory window.</p>`
-      : `<p class="empty-copy">${escape(current.note ?? 'There is no transfer to review yet.')}</p>`;
+      ? `<h3 class="decision-title">The delayed shipment is already covered</h3><p class="empty-copy">Scheduled transfers ${escape(existing.map((order) => order.id).join(', '))} cover demand through the revised arrival. Projected unmet demand is zero.</p>`
+      : `<p class="empty-copy">${escape(current.note ?? 'There is no transfer to review yet.')}</p>${renderOptions(current.result)}`;
     return;
   }
   const approved = current.status === 'applied';
@@ -111,11 +124,12 @@ function renderOrder(current) {
     ['Departure', formatDate(draft.ship_date)], ['Arrival', formatDate(draft.arrival_date)],
     ['Estimated freight', currency.format(draft.cost_cents / 100)], ['Donor above floor', `${formatUnits(draft.donor_headroom)} units`],
   ];
-  label.textContent = approved ? 'Scheduled' : canApprove ? 'Awaiting approval' : 'Needs recalculation';
+  label.textContent = approved ? 'Scheduled' : canApprove ? 'Awaiting your approval' : 'Needs recalculation';
   panel.innerHTML = `
-    <div class="draft-head"><div><h3>${formatUnits(draft.quantity)} units · ${escape(names[draft.source])} to ${escape(names[draft.destination])}</h3>
-    <p class="context">${formatUnits(current.result.units_avoided)} units of unmet demand avoided · ${formatUnits(current.result.remaining_shortage)} units still unmet</p></div>
+    <div class="draft-head"><div><h3>${approved ? 'Scheduled' : 'Move'} ${formatUnits(draft.quantity)} units from ${escape(names[draft.source])} to ${escape(names[draft.destination])}</h3>
+    <p class="context">The transfer reduces projected unmet demand from ${formatUnits(current.result.delayed_shortage)} to ${formatUnits(current.result.remaining_shortage)} units.</p></div>
     ${approved ? `<strong class="draft-id">${escape(current.transfer_id)}</strong>` : ''}</div>
+    ${renderOptions(current.result)}
     <dl class="draft-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
     ${canApprove ? `<button class="button primary" id="approve" type="button">${icon('shield')}<span>Approve transfer</span></button><p id="approval-error" class="error" role="alert" hidden></p>` : ''}`;
   if (canApprove) $('#approve').addEventListener('click', () => approve(current));

@@ -31,7 +31,7 @@
   </header>
   <main class="workspace">
     <div class="intro">
-      <div><h1>Supplier delay review</h1><p>Check an updated ETA against inventory and rebalance stock before a shortage.</p></div>
+      <div><h1>Supplier delay review</h1><p>See what a supplier delay puts at risk, compare transfer options, and approve a move.</p></div>
       <div class="plan-date"><svg><use href="#calendar"/></svg><span id="horizon">Loading plan</span></div>
     </div>
     <div class="layout">
@@ -55,13 +55,13 @@
         </section>
       </div>
       <div class="stack">
+        <section class="panel decision" aria-labelledby="decision-title">
+          <header class="panel-head"><h2 id="decision-title"><svg><use href="#shield"/></svg> Transfer decision</h2><span id="decision-state" class="muted">Pending assessment</span></header>
+          <div class="pad" id="decision" aria-live="polite"><p class="empty-copy">Analyze a message to compare the shortage, available transfers, and freight cost.</p></div>
+        </section>
         <section class="panel impact" aria-labelledby="impact-title">
           <header class="panel-head"><h2 id="impact-title"><svg><use href="#compare"/></svg> Inventory impact</h2><span id="status" class="status">Awaiting analysis</span></header>
           <div class="pad results" id="results" aria-live="polite"></div>
-        </section>
-        <section class="panel decision" aria-labelledby="decision-title">
-          <header class="panel-head"><h2 id="decision-title"><svg><use href="#shield"/></svg> Transfer order</h2><span id="decision-state" class="muted">Pending assessment</span></header>
-          <div class="pad" id="decision" aria-live="polite"><p class="empty-copy">A transfer appears here when it can reduce the shortage and protect the donor’s supply.</p></div>
         </section>
       </div>
     </div>

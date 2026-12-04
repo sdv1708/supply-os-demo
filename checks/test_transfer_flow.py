@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -104,3 +105,69 @@ class TransferFlow(unittest.TestCase):
             case = self.submit(text)
         self.assertEqual(case['status'], 'needs_review')
         self.assertIsNone(case['proposal_id'])
+
+    def run_with_live_protocol(self, body, decisions, overrides=None):
+        import httpx
+
+        claim = Claim(intent='eta_update', po_number='2724', line=None, sku_hint=None,
+                      new_eta='2026-12-13', evidence=body, reason=None)
+        turns = iter(decisions)
+        requests = []
+
+        def reply(_url, **kwargs):
+            request = kwargs['json']
+            requests.append(json.loads(json.dumps(request)))
+            if 'response_format' in request:
+                message = {'content': claim.model_dump_json()}
+            else:
+                name = next(turns)
+                schema = next(tool['function']['parameters'] for tool in request['tools'] if tool['function']['name'] == name)
+                arguments = {key: field['enum'][0] for key, field in schema['properties'].items()}
+                arguments.update((overrides or {}).get(name, {}))
+                message = {'content': None, 'tool_calls': [{'type': 'function', 'id': f'call-{len(requests)}',
+                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
+            return httpx.Response(200, request=httpx.Request('POST', 'https://example.invalid'),
+                                  json={'choices': [{'message': message}]})
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-only'}), patch('transferdesk.extraction.httpx.post', side_effect=reply):
+            return self.submit(body), requests
+
+    def test_live_protocol_calls_tools_and_compares_options_before_approval(self):
+        case, requests = self.run_with_live_protocol(
+            'Update for purchase order 2724: delivery is scheduled for December 13, 2026.',
+            ['match_purchase_order', 'simulate_delay', 'draft_transfer'],
+        )
+        self.assertEqual(case['status'], 'transfer_ready')
+        self.assertEqual(case['result']['selected_option'], 'ship_now')
+        self.assertEqual([item['remaining_shortage'] for item in case['result']['options']], [0, 60])
+        self.assertEqual([item['draft']['cost_cents'] for item in case['result']['options']], [18000, 6000])
+        model_calls = [entry for entry in case['trace'] if entry.get('actor') == 'model']
+        self.assertEqual([entry['step'] for entry in model_calls], ['match_purchase_order', 'simulate_delay', 'draft_transfer'])
+        self.assertEqual([entry['call_id'] for entry in model_calls], ['call-2', 'call-3', 'call-4'])
+        self.assertEqual(json.loads(requests[2]['messages'][-1]['content'])['po_line'], '2724-1')
+        self.assertEqual(json.loads(requests[3]['messages'][-1]['content'])['keep_plan']['unmet_units'], 90)
+        self.assertEqual(self.client.get('/desk').json()['transfers'], [])
+        self.assertEqual(self.approve(case).status_code, 200)
+        followup, _ = self.run_with_live_protocol('Confirmed arrival for PO 2724 is now December 13, 2026.',
+                                                  ['match_purchase_order', 'simulate_delay', 'keep_current_plan'])
+        self.assertEqual(followup['status'], 'already_covered')
+        self.assertEqual(followup['trace'][-1]['step'], 'keep_current_plan')
+        self.assertIsNone(followup['proposal_id'])
+
+    def test_model_can_pause_and_cannot_supply_another_case_id(self):
+        case, _ = self.run_with_live_protocol('PO 2724 will arrive on December 13.', ['request_review'])
+        self.assertEqual(case['status'], 'needs_review')
+        self.assertIsNone(case['proposal_id'])
+
+        case, _ = self.run_with_live_protocol('PO 2724 will be delivered on December 13.', ['match_purchase_order'],
+                                              {'match_purchase_order': {'notice_id': 'different-case'}})
+        self.assertEqual(case['status'], 'analysis_failed')
+        self.assertIsNone(case['proposal_id'])
+
+    def test_model_cannot_draft_against_the_configured_service_priority(self):
+        case, _ = self.run_with_live_protocol('We confirm PO 2724 will arrive December 13.',
+                                              ['match_purchase_order', 'simulate_delay', 'draft_transfer'],
+                                              {'draft_transfer': {'option_id': 'ship_at_first_shortage'}})
+        self.assertEqual(case['status'], 'needs_review')
+        self.assertIsNone(case['proposal_id'])
+        self.assertEqual(case['trace'][-1]['outcome'], 'policy_review')

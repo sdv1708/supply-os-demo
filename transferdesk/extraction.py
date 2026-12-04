@@ -118,6 +118,16 @@ def extractor_mode():
     return os.getenv('LLM_MODEL', 'gpt-4.1-mini') if os.getenv('OPENAI_API_KEY') else 'local rules'
 
 
+def chat_message(messages, **settings):
+    response = httpx.post(
+        'https://api.openai.com/v1/chat/completions',
+        headers={'Authorization': f"Bearer {os.environ['OPENAI_API_KEY']}"}, timeout=18,
+        json={'model': extractor_mode(), 'store': False, 'messages': messages, **settings},
+    )
+    response.raise_for_status()
+    return response.json()['choices'][0]['message']
+
+
 def extract(body, as_of):
     text = current_message(body)
     api_key = os.getenv('OPENAI_API_KEY')
@@ -134,19 +144,13 @@ def extract(body, as_of):
         f'The demo planning date is {as_of.isoformat()}. Use its year for month/day without an explicit year.'
     )
     try:
-        response = httpx.post(
-            'https://api.openai.com/v1/chat/completions',
-            headers={'Authorization': f'Bearer {api_key}'}, timeout=18,
-            json={
-                'model': extractor_mode(), 'store': False,
-                'messages': [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': text}],
-                'response_format': {'type': 'json_schema', 'json_schema': {
-                    'name': 'supplier_delay_claim', 'strict': True, 'schema': Claim.model_json_schema(),
-                }},
-            },
+        message = chat_message(
+            [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': text}],
+            response_format={'type': 'json_schema', 'json_schema': {
+                'name': 'supplier_delay_claim', 'strict': True, 'schema': Claim.model_json_schema(),
+            }},
         )
-        response.raise_for_status()
-        claim = Claim.model_validate(json.loads(response.json()['choices'][0]['message']['content']))
+        claim = Claim.model_validate(json.loads(message['content']))
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         raise ExtractionError('The configured model could not complete extraction. Submit the email again to retry.') from exc
     return validate_claim(claim, text, as_of)

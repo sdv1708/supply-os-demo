@@ -8,7 +8,7 @@ A planner can paste a previously unseen supplier email, see how the revised purc
 
 - Accept free-form pasted text. Recognize a usable ETA update, ask for review when information is incomplete or conflicting, and identify unrelated mail. The system can analyze new wording against known PO lines and available planning data.
 - Resolve one open PO line and simulate one SKU, two warehouses, and one configured lane. Display the original-ETA, revised-ETA, and revised-ETA-with-transfer projections over the same horizon. State which demand is missed on its requested day.
-- Show the quantity, lane, departure, arrival, estimated freight, units of unmet demand avoided, remaining shortage, and donor safety-stock headroom before approval.
+- Compare keeping the plan with shipping now and reacting at the first shortage, when each timing can help. Show quantity, lane, departure, arrival, estimated freight, avoided unmet demand, remaining shortage, and donor safety-stock headroom before approval.
 - Approval creates one mock ERP transfer. Repeating approval returns the same order. A newer plan makes an unapproved proposal stale. A previously approved transfer appears in future projections as scheduled departure and receipt.
 - A distinct email confirming the same delay after approval shows that the transfer already covers the gap. A less severe delay can avoid a transfer altogether. An ambiguous email offers review and creates no proposal.
 - Verify the full path above before expanding to another capability. Consider approval-backed PO updates after v1 is verified. That would need an explicit decision about how to handle two writes that can succeed independently.
@@ -28,13 +28,15 @@ flowchart LR
   G --> H[Scheduled movements in next projection]
 ```
 
-The application owns the sequence. The extraction stage receives message text and the planning date. Tool inputs use server-owned references. The simulator computes all metrics from the planning snapshot. The approval handler owns write authority.
+The application restricts which tools are available at each phase. After extracting a validated claim, the model requests the matching and simulation functions, sees their results, then chooses a decision tool. The application enforces case references and the service and cost policy. The simulator computes metrics from the planning snapshot. Only the approval handler has write authority for transfers.
 
 | Operation | Contract |
 | --- | --- |
 | Extract claim | Return intent, PO number and optional line or SKU hint, revised ETA, verbatim supporting text, and a reason to abstain when needed. Validate the quote against the original message. Vendor text is evidence. |
 | `match_purchase_order(notice_id)` | Return one open PO line or a typed ambiguous/unmatched result. Store a match reference bound to the evidence and immutable planning snapshot. |
 | `simulate_delay(match_id)` | Use the stored baseline, matched line, validated ETA, lane, and existing transfers. Return daily projections, decision, and optional draft. |
+| `draft_transfer(option_id)` | Select a simulated transfer for operator approval. The backend checks the chosen option against the configured service and cost priority before saving the proposal. |
+| `keep_current_plan()` / `request_review(reason)` | Close a case when simulation finds no useful transfer, or pause for review. Review is available throughout tool orchestration. |
 | `POST /cases` | Ingest and analyze `{body, source_id?}`. Repeated ingestion of the same source message returns the existing case. |
 | `GET /cases/{case_id}` | Return the evidence, match result, outcome, trace, scenario, and proposal or receipt. |
 | `POST /proposals/{proposal_id}/approve` | Accept the reviewed revision. Return a previously saved order on successful replay. Otherwise verify the planning version and create the transfer atomically. Return `409` for a stale proposal. |
@@ -46,7 +48,7 @@ The browser also reads demo-plan metadata through a read-only desk endpoint. The
 - Store the original email and extracted claim separately. Preserve exact source excerpts for material claims. Require a uniquely resolved PO line and valid ETA before simulation.
 - Normalize PO lines, opening stock, daily demand, and lane rules in SQLite. Store each case's actual simulation inputs as an immutable snapshot, along with the outcome and reviewed proposal revision.
 - Use daily buckets. Scheduled receipts arrive before that day's demand. Unmet demand means units that could not be served on the requested day. The v1 fixture assumes missed demand does not roll forward.
-- Compare original, delayed, and mitigated runs. The donor must meet its own demand and fixed safety floor across the modeled window. Draft the smallest feasible quantity that achieves the largest available reduction in destination shortfall. Partial improvement is visible. A late lane or delay beyond the planning horizon has an explicit outcome.
+- Compare original, delayed, and mitigated runs. The donor must meet its own demand and fixed safety floor after departure. For each feasible transfer timing, calculate the smallest quantity that achieves the largest available reduction in destination shortfall. Choose by lowest remaining unmet demand, then lowest freight, then earliest dispatch. Partial improvement is visible. A late lane or delay beyond the planning horizon has an explicit outcome.
 - Approval inserts a transfer keyed uniquely by proposal ID and advances the planning version in the same SQLite transaction. Check for a saved transfer before validation so successful retries return the existing receipt. Each future snapshot includes approved transfers as dated supply and demand movements.
 
 ## Interface

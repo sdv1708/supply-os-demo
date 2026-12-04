@@ -1,6 +1,6 @@
 # Transfer Desk
 
-Turn a supplier delay email into a reviewable warehouse transfer. The workbench shows the quoted ETA, affected purchase order, projected shortage, and the transfer that would mitigate it. Approval creates one mock ERP order and feeds its scheduled movements into future projections.
+Turn a supplier delay email into a reviewable warehouse transfer. The workbench compares keeping the plan, moving stock now, and waiting until the shortage begins when that later move can still help. It shows how much demand each option leaves uncovered and its freight cost. Approval creates one mock ERP order and feeds its scheduled movements into future projections.
 
 ## Run locally
 
@@ -13,7 +13,7 @@ Open [the local workspace](http://127.0.0.1:8000/). The app creates `var/desk.sq
 
 ### Live model
 
-Pass `OPENAI_API_KEY` in the server process environment to enable structured LLM extraction. `LLM_MODEL` defaults to `gpt-4.1-mini`. Live extraction sends the pasted message to the configured OpenAI model. With no key, the UI shows **Local parser** and uses conservative text rules for common single-PO arrival updates. Both modes use the same validation, simulation, and approval path.
+Pass `OPENAI_API_KEY` in the server process environment to enable the live agent. `LLM_MODEL` defaults to `gpt-4.1-mini`. The model extracts the claim, calls `match_purchase_order` and `simulate_delay`, then calls `draft_transfer`, `keep_current_plan`, or `request_review` as appropriate. The app binds tool arguments to the current case and validates the selected option against the service and cost policy. Only the human approval endpoint writes a transfer. Live extraction sends the pasted message to OpenAI. With no key, **Local parser** mode uses conservative rules and calls the same planning functions from application code.
 
 ### Demo
 
@@ -28,4 +28,4 @@ Pass `OPENAI_API_KEY` in the server process environment to enable structured LLM
 python -m unittest discover -s checks -v
 ```
 
-The checks run with temporary databases and a local or simulated provider response. They cover analysis through approval, input phrasing, conflicting evidence, stale review, idempotent approval, and how approved movements change the next plan. [Read the design decisions in SPEC.md](SPEC.md).
+The checks run with temporary databases and local or simulated provider responses. They cover option comparison, model-issued tools, invalid references, review, stale proposals, idempotent approval, and how approved movements change the next plan. [Read the design decisions in SPEC.md](SPEC.md).
