@@ -1,0 +1,13 @@
+{
+  "as_of": "2026-12-04",
+  "through": "2026-12-17",
+  "item": {"sku": "WHEY-VAN", "name": "Vanilla whey protein"},
+  "warehouses": [
+    {"id": "EWR", "name": "East Coast DC", "opening": 180, "floor": 0, "daily_demand": 30},
+    {"id": "RNO", "name": "West Coast DC", "opening": 180, "floor": 60, "daily_demand": 0}
+  ],
+  "lane": {"source": "RNO", "destination": "EWR", "lead_days": 2, "unit_cents": 200},
+  "purchase_orders": [
+    {"id": "2724-1", "number": "2724", "line": "1", "supplier": "Summit Nutrition", "sku": "WHEY-VAN", "warehouse": "EWR", "quantity": 300, "eta": "2026-12-06"}
+  ]
+}
