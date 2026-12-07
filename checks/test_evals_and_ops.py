@@ -62,7 +62,7 @@ class EvalsAndOpsTests(unittest.TestCase):
             })
 
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'LLM_BASE_URL': 'https://openrouter.ai/api/v1'}), \
-             patch('transferdesk.extraction.httpx.post', side_effect=fake_post):
+             patch('transferdesk.llm.post_json', side_effect=fake_post):
             res = self.client.post('/cases', json={'body': 'PO 2724 will arrive December 13, 2026.'})
             self.assertEqual(res.status_code, 200, res.text)
             case = res.json()
@@ -102,10 +102,9 @@ class EvalsAndOpsTests(unittest.TestCase):
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
             })
 
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'LLM_MODEL': 'gpt-6-luna'}), \
-             patch('transferdesk.extraction.httpx.post', side_effect=fake_post):
-            from transferdesk.extraction import chat_message
-            chat_message([{'role': 'user', 'content': 'hi'}], tools=[{'type': 'function', 'function': {'name': 'x'}}])
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'LLM_MODEL': 'gpt-6-luna', 'LLM_BASE_URL': 'https://api.openai.com/v1'}), \
+             patch('transferdesk.llm.post_json', side_effect=fake_post):
+            llm.chat_message([{'role': 'user', 'content': 'hi'}], tools=[{'type': 'function', 'function': {'name': 'x'}}])
         self.assertEqual(captured[0]['reasoning_effort'], 'none')
         self.assertFalse(captured[0]['store'])
 

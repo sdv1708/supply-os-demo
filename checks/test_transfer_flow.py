@@ -101,7 +101,7 @@ class TransferFlow(unittest.TestCase):
                       new_eta='2026-12-14', evidence=text, reason=None)
         payload = {'choices': [{'message': {'content': claim.model_dump_json()}}]}
         response = httpx.Response(200, request=httpx.Request('POST', 'https://example.invalid'), json=payload)
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-only'}), patch('transferdesk.extraction.httpx.post', return_value=response):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-only'}), patch('transferdesk.llm.post_json', return_value=response):
             case = self.submit(text)
         self.assertEqual(case['status'], 'needs_review')
         self.assertIsNone(case['proposal_id'])
@@ -129,7 +129,7 @@ class TransferFlow(unittest.TestCase):
             return httpx.Response(200, request=httpx.Request('POST', 'https://example.invalid'),
                                   json={'choices': [{'message': message}]})
 
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-only'}), patch('transferdesk.extraction.httpx.post', side_effect=reply):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-only'}), patch('transferdesk.llm.post_json', side_effect=reply):
             return self.submit(body), requests
 
     def test_live_protocol_calls_tools_and_compares_options_before_approval(self):

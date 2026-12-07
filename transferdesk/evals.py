@@ -8,7 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from . import llm
-from .operations import catalog_matches, prepare_promotion_transfer, approve_action, run_promotion
+from .operations import approve_action, catalog_matches, prepare_promotion_transfer, run_promotion
 from .store import ROOT, Store
 from .workflow import get_case, ingest
 
@@ -25,11 +25,26 @@ def load_cases(dataset_path: Path = DEFAULT_DATASET) -> list[dict]:
     return cases
 
 
+def _case_telemetry(store: Store, case_id: str) -> dict | None:
+    with store.connect() as db:
+        row = db.execute(
+            '''SELECT SUM(latency_ms) AS latency_ms, SUM(total_tokens) AS total_tokens, SUM(cost_usd) AS cost_usd
+               FROM llm_telemetry WHERE ref_id = ?''',
+            (case_id,),
+        ).fetchone()
+    if not row or row['latency_ms'] is None:
+        return None
+    return {
+        'latency_ms': round(float(row['latency_ms']), 2),
+        'total_tokens': int(row['total_tokens'] or 0),
+        'cost_usd': round(float(row['cost_usd']), 6) if row['cost_usd'] is not None else None,
+    }
+
+
 def _eval_case_item(store: Store, item: dict) -> tuple[bool, dict]:
-    llm.pop_last_call_meta()
     started = perf_counter()
     case_id = ingest(store, item['body'], f"eval-{item['id']}-{uuid4().hex}", use_agent=False)
-    meta = llm.pop_last_call_meta()
+    meta = _case_telemetry(store, case_id)
     elapsed_ms = meta['latency_ms'] if meta else round((perf_counter() - started) * 1000, 2)
     case = get_case(store, case_id)
     claim = case['claim'] or {}
@@ -88,7 +103,7 @@ def _eval_promotion_item(store: Store, item: dict) -> tuple[bool, dict]:
         action = prepare_promotion_transfer(store, thread_id, res['id'])
         donor_id = res['transfer']['source']
         with store.connect() as db:
-            db.execute("UPDATE sku_stock SET opening = opening - 1 WHERE sku = ? AND warehouse = ?",
+            db.execute('UPDATE sku_stock SET opening = opening - 1 WHERE sku = ? AND warehouse = ?',
                        (item['sku'], donor_id))
         approved = approve_action(store, thread_id, action['id'])
         passed = approved['status'] == item['expected_status']

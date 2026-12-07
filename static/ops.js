@@ -1,17 +1,4 @@
-const $ = (selector) => document.querySelector(selector);
-const number = new Intl.NumberFormat('en-US');
-const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[ch]);
-
-async function api(path, payload) {
-  const response = await fetch(path, payload === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed.');
-  return data;
-}
+import { $, api, escapeHtml as escape, number, showError } from './shared.js';
 
 function formatCost(cost) {
   if (cost === null || cost === undefined) return 'n/a';
@@ -66,7 +53,7 @@ async function load() {
 $('#refresh-ops').addEventListener('click', load);
 $('#feedback-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  $('#fb-error').hidden = true;
+  showError('#fb-error');
   $('#fb-status').textContent = 'Saving…';
   try {
     const payload = Object.fromEntries(new FormData(event.target));
@@ -77,8 +64,7 @@ $('#feedback-form').addEventListener('submit', async (event) => {
     await load();
   } catch (error) {
     $('#fb-status').textContent = '';
-    $('#fb-error').textContent = error.message;
-    $('#fb-error').hidden = false;
+    showError('#fb-error', error.message);
   }
 });
 

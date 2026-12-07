@@ -2,14 +2,14 @@ import json
 
 import httpx
 
-from .extraction import chat_message
+from . import llm
 
 
 class ToolCallError(Exception):
     pass
 
 
-def tool(name, description, **allowed_arguments):
+def tool(name: str, description: str, **allowed_arguments: list[str]) -> dict:
     return {'type': 'function', 'function': {
         'name': name, 'description': description, 'strict': True,
         'parameters': {'type': 'object', 'additionalProperties': False, 'required': list(allowed_arguments),
@@ -24,7 +24,7 @@ REVIEW = tool(
 
 
 class TransferAgent:
-    def __init__(self, notice_id, claim):
+    def __init__(self, notice_id: str, claim):
         self.messages = [{
             'role': 'system',
             'content': (
@@ -40,13 +40,18 @@ class TransferAgent:
             'notice_id': notice_id,
             'claim': claim.model_dump(exclude={'evidence', 'reason'}),
         })}]
-        self.pending_call = None
+        self.pending_call: str | None = None
 
-    def choose(self, *tools):
+    def choose(self, *tools: dict) -> tuple[str, dict, str, dict]:
         offered = [*tools, REVIEW]
         try:
-            message = chat_message(self.messages, tools=offered, tool_choice='required', parallel_tool_calls=False)
-            call, = message['tool_calls']
+            response = llm.complete(
+                self.messages, task='agent', tools=offered, tool_choice='required', parallel_tool_calls=False,
+            )
+            calls = response.message.get('tool_calls') or []
+            if len(calls) != 1:
+                raise ValueError('Expected exactly one tool call')
+            call = calls[0]
             name = call['function']['name']
             call_id = call['id']
             arguments = json.loads(call['function']['arguments'])
@@ -59,17 +64,8 @@ class TransferAgent:
             raise ToolCallError('The AI could not return an allowed tool call. Analyze the email again to retry.') from exc
         self.pending_call = call_id
         self.messages.append({'role': 'assistant', 'content': None, 'tool_calls': [call]})
-        return name, arguments, call_id
+        return name, arguments, call_id, response.meta
 
-    def return_result(self, result):
+    def return_result(self, result: dict) -> None:
         self.messages.append({'role': 'tool', 'tool_call_id': self.pending_call, 'content': json.dumps(result)})
         self.pending_call = None
-
-
-def simulation_summary(result):
-    return {
-        'outcome': result['outcome'], 'existing_transfer_ids': [item['id'] for item in result['existing_transfers']],
-        'keep_plan': {'unmet_units': result['delayed_shortage'], 'freight_cents': 0},
-        'options': [{'id': option['id'], 'unmet_units': option['remaining_shortage'], **option['draft']}
-                    for option in result['options']],
-    }

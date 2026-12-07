@@ -4,6 +4,20 @@ from uuid import uuid4
 from . import llm
 
 
+def trace_metrics(meta: dict | None, *, fallback_model: str | None = None) -> dict:
+    """Extract normalized model/token/cost fields for trace and activity records."""
+    details: dict = {}
+    if meta:
+        details['mode'] = meta['model']
+        if meta.get('total_tokens') is not None:
+            details['tokens'] = meta['total_tokens']
+        if meta.get('cost_usd') is not None:
+            details['cost_usd'] = meta['cost_usd']
+    elif fallback_model is not None:
+        details['mode'] = fallback_model
+    return details
+
+
 def record_telemetry(store, *, scope: str, ref_id: str | None, task: str, meta: dict | None, outcome: str) -> None:
     if not meta:
         return
@@ -39,22 +53,33 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
 def telemetry_summary(store) -> dict:
     with store.connect() as db:
         db.execute('BEGIN')
-        calls = [dict(row) for row in db.execute('SELECT * FROM llm_telemetry ORDER BY created_at DESC, rowid DESC LIMIT 200')]
+        metric_rows = db.execute(
+            'SELECT model, provider, latency_ms, prompt_tokens, completion_tokens, total_tokens, cost_usd FROM llm_telemetry'
+        ).fetchall()
+        recent_calls = [dict(row) for row in db.execute(
+            'SELECT * FROM llm_telemetry ORDER BY created_at DESC, rowid DESC LIMIT 25'
+        )]
         case_rows = db.execute('SELECT status, COUNT(*) AS n FROM cases GROUP BY status').fetchall()
         action_rows = db.execute('SELECT status, COUNT(*) AS n FROM chat_actions GROUP BY status').fetchall()
-        turn_activities = db.execute('SELECT activity FROM chat_turns').fetchall()
-        feedback_rows = [dict(row) for row in db.execute('SELECT * FROM operator_feedback ORDER BY created_at DESC, rowid DESC LIMIT 20')]
+        rejected_tools = db.execute(
+            """SELECT COUNT(*) FROM chat_turns, json_each(chat_turns.activity)
+               WHERE chat_turns.activity != '[]' AND json_extract(json_each.value, '$.outcome') = 'rejected'"""
+        ).fetchone()[0]
+        feedback_rows = [dict(row) for row in db.execute(
+            'SELECT * FROM operator_feedback ORDER BY created_at DESC, rowid DESC LIMIT 20'
+        )]
         feedback_count = db.execute('SELECT COUNT(*) FROM operator_feedback').fetchone()[0]
 
-    latencies = sorted(float(row['latency_ms']) for row in calls)
-    prompt_tokens = sum(row['prompt_tokens'] or 0 for row in calls)
-    completion_tokens = sum(row['completion_tokens'] or 0 for row in calls)
-    total_tokens = sum(row['total_tokens'] or 0 for row in calls)
-    costs = [row['cost_usd'] for row in calls if row['cost_usd'] is not None]
+    latencies = sorted(float(row['latency_ms']) for row in metric_rows)
+    prompt_tokens = sum(row['prompt_tokens'] or 0 for row in metric_rows)
+    completion_tokens = sum(row['completion_tokens'] or 0 for row in metric_rows)
+    total_tokens = sum(row['total_tokens'] or 0 for row in metric_rows)
+    costs = [row['cost_usd'] for row in metric_rows if row['cost_usd'] is not None]
 
-    by_model_map: dict[str, dict] = {}
-    for row in calls:
-        entry = by_model_map.setdefault(row['model'], {
+    by_model_map: dict[tuple[str, str], dict] = {}
+    for row in metric_rows:
+        key = (row['model'], row['provider'])
+        entry = by_model_map.setdefault(key, {
             'model': row['model'],
             'provider': row['provider'],
             'calls': 0,
@@ -85,16 +110,11 @@ def telemetry_summary(store) -> dict:
 
     case_counts = {row['status']: row['n'] for row in case_rows}
     action_counts = {row['status']: row['n'] for row in action_rows}
-    rejected_tools = 0
-    for row in turn_activities:
-        for item in json.loads(row['activity']):
-            if item.get('outcome') == 'rejected':
-                rejected_tools += 1
 
     return {
         'routing': llm.routing_summary(),
         'totals': {
-            'calls': len(calls),
+            'calls': len(metric_rows),
             'avg_latency_ms': round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
             'p50_latency_ms': _percentile(latencies, 0.50),
             'p95_latency_ms': _percentile(latencies, 0.95),
@@ -112,7 +132,7 @@ def telemetry_summary(store) -> dict:
             'rejected_tool_calls': rejected_tools,
             'actions_by_status': action_counts,
         },
-        'recent_calls': calls[:25],
+        'recent_calls': recent_calls,
         'feedback_count': feedback_count,
         'recent_feedback': [
             {**row, 'payload': json.loads(row['payload'])}

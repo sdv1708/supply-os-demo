@@ -1,8 +1,15 @@
-const $ = (selector) => document.querySelector(selector);
-const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
-const integer = new Intl.NumberFormat('en-US');
-const unknown = '—';
+import {
+  $,
+  api,
+  currency,
+  dayDiff,
+  escapeHtml as escape,
+  icon,
+  number as integer,
+  shortDate as formatDate,
+  showError as showBannerError,
+} from './shared.js';
+
 const statuses = {
   transfer_ready: ['Transfer recommended', 'ready'], applied: ['Transfer approved', 'good'],
   already_covered: ['Already covered', 'good'], no_impact: ['No additional shortage', 'good'],
@@ -11,26 +18,8 @@ const statuses = {
   analysis_failed: ['Analysis failed', 'review'], processing: ['Analyzing', ''], stale: ['Plan changed', 'review'],
 };
 const optionNames = { ship_now: 'Ship now', ship_at_first_shortage: 'Wait until first shortage' };
-const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[character]);
-const icon = (id) => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
-const formatDate = (value) => value ? dateFormat.format(new Date(`${value}T12:00:00Z`)) : unknown;
 const formatUnits = (value) => integer.format(value);
-
-async function api(path, payload) {
-  const response = await fetch(path, payload === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'The request could not be processed.');
-  return result;
-}
-
-function showError(message = '') {
-  $('#error').textContent = message;
-  $('#error').hidden = !message;
-}
+const showError = (message = '') => showBannerError('#error', message);
 
 function setBusy(button, busy, label) {
   button.disabled = busy;
@@ -62,13 +51,13 @@ function chart(result, location) {
   const grid = Array.from({ length: 5 }, (_, i) => scale * i / 4).map((quantity) =>
     `<path class="chart-grid" d="M${bounds.left} ${y(quantity)}H${bounds.right}"/><text class="chart-label" x="29" y="${y(quantity) + 3}" text-anchor="end">${quantity}</text>`).join('');
   const ticks = [...new Set([0, Math.round((days.length - 1) / 4), Math.round((days.length - 1) / 2), Math.round((days.length - 1) * .75), days.length - 1])];
-  const dates = ticks.map((index) => `<text class="chart-label" x="${x(index)}" y="175" text-anchor="${index === 0 ? 'start' : index === days.length - 1 ? 'end' : 'middle'}">${formatDate(days[index].date)}</text>`).join('');
+  const dates = ticks.map((index) => `<text class="chart-label" x="${x(index)}" y="175" text-anchor="${index === 0 ? 'start' : index === days.length - 1 ? 'end' : 'middle'}">${escape(formatDate(days[index].date))}</text>`).join('');
   const shapes = series.map((item) => {
     const pts = item.rows.map((row, index) => `${x(index)},${y(row.stock)}`).join(' ');
     const area = item.fill ? `<polygon fill="url(#${item.gradId})" points="${x(0)},${bounds.bottom} ${pts} ${x(days.length - 1)},${bounds.bottom}"/>` : '';
     return `${area}<polyline class="chart-line" stroke="${item.color}" stroke-dasharray="${item.dash}" points="${pts}"/>`;
   }).join('');
-  return `<figure class="chart"><svg viewBox="0 0 620 183" role="img" aria-label="Projected end-of-day inventory across the planning window">${defs}${grid}${dates}${shapes}</svg><figcaption class="legend">${series.map((item) => `<span><i style="--series:${item.color}"></i>${item.name}</span>`).join('')}</figcaption></figure>`;
+  return `<figure class="chart"><svg viewBox="0 0 620 183" role="img" aria-label="Projected end-of-day inventory across the planning window">${defs}${grid}${dates}${shapes}</svg><figcaption class="legend">${series.map((item) => `<span><i style="--series:${item.color}"></i>${escape(item.name)}</span>`).join('')}</figcaption></figure>`;
 }
 
 function renderImpact(current) {
@@ -87,9 +76,9 @@ function renderImpact(current) {
   const risk = result.risk_dates.length ? ` Risk window ${formatDate(result.risk_dates[0])}–${formatDate(result.risk_dates.at(-1))}.` : '';
   $('#results').innerHTML = `
     <p class="context" style="margin-top:0">${escape(item)} · ${escape(destination.name)} · ${escape(order.sku)} · PO ${escape(order.number)}, line ${escape(order.line)}</p>
-    <div class="metrics">${metrics.map(([label, value, tone]) => `<div class="metric ${tone}"><label>${label}</label><strong>${value}</strong></div>`).join('')}</div>
+    <div class="metrics">${metrics.map(([label, value, tone]) => `<div class="metric ${tone}"><label>${label}</label><strong>${escape(value)}</strong></div>`).join('')}</div>
     ${chart(result, order.warehouse)}
-    <p class="impact-note">${escape(current.note)}${risk}</p>`;
+    <p class="impact-note">${escape(current.note)}${escape(risk)}</p>`;
 }
 
 function renderOptions(result) {
@@ -108,9 +97,7 @@ function renderOrder(current) {
   const headerAction = $('#decision-header-action');
   const draft = current.draft;
   const order = current.snapshot?.purchase_order;
-  const delayDays = order && current.claim?.new_eta
-    ? Math.round((new Date(`${current.claim.new_eta}T12:00:00Z`) - new Date(`${order.eta}T12:00:00Z`)) / 86400000)
-    : null;
+  const delayDays = order && current.claim?.new_eta ? dayDiff(order.eta, current.claim.new_eta) : null;
 
   const kvHtml = order ? `<dl class="kv-list">
     <dt>Supplier</dt><dd>${escape(order.supplier)}</dd>
@@ -151,7 +138,7 @@ function renderOrder(current) {
     </div>
     ${renderOptions(current.result)}
     <p id="approval-error" class="error" role="alert" hidden></p>
-    <dl class="draft-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+    <dl class="draft-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>`;
   if (canApprove) $('#approve').addEventListener('click', () => approve(current));
 }
 
@@ -171,13 +158,11 @@ async function approve(current) {
   const button = $('#approve');
   setBusy(button, true, 'Approving…');
   try {
-    await api(`/proposals/${current.proposal_id}/approve`, { revision: current.revision });
-    renderCase(await api(`/cases/${current.id}`));
+    await api(`/proposals/${encodeURIComponent(current.proposal_id)}/approve`, { revision: current.revision });
+    renderCase(await api(`/cases/${encodeURIComponent(current.id)}`));
   } catch (error) {
     setBusy(button, false, 'Approve');
-    const message = $('#approval-error');
-    message.textContent = error.message;
-    message.hidden = false;
+    showBannerError('#approval-error', error.message);
   }
 }
 
@@ -214,7 +199,7 @@ api('/desk').then(async ({ plan, orders, mode }) => {
   const caseId = params.get('case');
   const mailId = params.get('mail');
   if (caseId && /^[a-f0-9]{32}$/.test(caseId)) {
-    const current = await api(`/cases/${caseId}`);
+    const current = await api(`/cases/${encodeURIComponent(caseId)}`);
     $('#message').value = current.body;
     renderCase(current);
   } else if (mailId) {
