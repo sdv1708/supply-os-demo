@@ -299,9 +299,10 @@ def run_chat(store, thread_id, turn_id, message, *, view_sku=None):
         elif llm.model_for('agent') == 'local rules':
             reply = 'Agent chat needs an API key in the server environment. Inventory and the supplier inbox are still available.'
         else:
+            step_started = perf_counter()
             try:
                 for _ in range(2 if simple_order_lookup else 9):
-                    started = perf_counter()
+                    step_started = started = perf_counter()
                     tool_choice = {'type': 'function', 'function': {'name': 'read_supply_orders'}} if simple_order_lookup else 'auto'
                     response = llm.complete(conversation, task='agent', tools=TOOLS, tool_choice=tool_choice, parallel_tool_calls=False)
                     result, meta = response.message, response.meta
@@ -337,6 +338,10 @@ def run_chat(store, thread_id, turn_id, message, *, view_sku=None):
                     conversation.extend([{'role': 'assistant', 'content': None, 'tool_calls': [call]},
                                          {'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(output)}])
             except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError):
+                record_telemetry(store, scope='chat', ref_id=turn_id, task='agent', meta={
+                    'provider': llm.provider_name(), 'model': llm.model_for('agent'),
+                    'latency_ms': round((perf_counter() - step_started) * 1000, 2),
+                }, outcome='provider_error')
                 reply = 'The model could not finish this turn. Try the request again. Any draft remains in approvals.'
     except Exception:
         reply, status = 'The agent encountered an unexpected error. Try the request again.', 'error'

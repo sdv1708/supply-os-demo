@@ -179,3 +179,19 @@ class SecurityAndArchitectureTests(unittest.TestCase):
         self.assertTrue(passed, row)
         self.assertEqual(row['tokens'], 150)
         self.assertIsNotNone(row['cost_usd'])
+
+    def test_failed_provider_calls_are_recorded_in_telemetry(self):
+        def unauthorized(url, **kwargs):
+            return httpx.Response(401, request=httpx.Request('POST', url), json={'error': {'message': 'expired'}})
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'expired-key', 'LLM_BASE_URL': 'https://api.openai.com/v1'}), \
+             patch('transferdesk.llm.post_json', side_effect=unauthorized):
+            res = self.client.post('/cases', json={'body': 'PO 2724 will arrive December 13, 2026.'})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()['status'], 'analysis_failed')
+
+        telemetry = self.client.get('/ops/telemetry').json()
+        self.assertEqual(telemetry['totals']['calls'], 1)
+        self.assertEqual(telemetry['recent_calls'][0]['outcome'], 'provider_error')
+        self.assertEqual(telemetry['recent_calls'][0]['task'], 'extraction')
+

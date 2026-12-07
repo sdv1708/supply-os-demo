@@ -61,6 +61,11 @@ def request_tool(agent, trace, *tools, store=None, case_id=None):
     try:
         name, arguments, call_id, meta = agent.choose(*tools)
     except ToolCallError:
+        elapsed_ms = round((perf_counter() - started) * 1000, 2)
+        if store:
+            record_telemetry(store, scope='case', ref_id=case_id, task='agent', meta={
+                'provider': llm.provider_name(), 'model': llm.model_for('agent'), 'latency_ms': elapsed_ms,
+            }, outcome='tool_error')
         add_trace(trace, 'Model tool selection', 'tool_error', started, mode=llm.model_for('agent'))
         raise
     if store and meta:
@@ -170,6 +175,10 @@ def ingest(store, body, source_id, *, use_agent=True, supplier_mail_id=None):
         try:
             extracted = extract(body, as_of)
         except ExtractionError as exc:
+            elapsed_ms = round((perf_counter() - started) * 1000, 2)
+            record_telemetry(store, scope='case', ref_id=case_id, task='extraction', meta={
+                'provider': llm.provider_name(), 'model': llm.model_for('extraction'), 'latency_ms': elapsed_ms,
+            }, outcome='provider_error')
             add_trace(trace, 'Email extraction', 'provider_error', started, mode=llm.model_for('extraction'))
             return finish(store, case_id, 'analysis_failed', str(exc), trace)
         claim, meta = extracted.claim, extracted.meta
