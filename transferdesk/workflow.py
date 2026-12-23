@@ -4,11 +4,11 @@ from time import perf_counter
 from uuid import uuid4
 
 from . import llm
-from .extraction import ExtractionError, extract, extractor_mode
-from .ops import record_telemetry
-from .planning import select_option, simulate_delay as calculate_delay
+from .extraction import ExtractionError, extract
+from .ops import record_telemetry, trace_metrics
+from .planning import select_option, simulate_delay as calculate_delay, simulation_summary
 from .store import insert_transfer, snapshot_for
-from .tool_agent import ToolCallError, TransferAgent, simulation_summary, tool
+from .tool_agent import ToolCallError, TransferAgent, tool
 
 
 class StaleProposal(Exception):
@@ -58,21 +58,19 @@ def add_trace(trace, step, outcome, started, **details):
 
 def request_tool(agent, trace, *tools, store=None, case_id=None):
     started = perf_counter()
-    llm.pop_last_call_meta()
     try:
-        name, arguments, call_id = agent.choose(*tools)
+        name, arguments, call_id, meta = agent.choose(*tools)
     except ToolCallError:
-        llm.pop_last_call_meta()
-        add_trace(trace, 'Model tool selection', 'tool_error', started, mode=extractor_mode('agent'))
+        elapsed_ms = round((perf_counter() - started) * 1000, 2)
+        if store:
+            record_telemetry(store, scope='case', ref_id=case_id, task='agent', meta={
+                'provider': llm.provider_name(), 'model': llm.model_for('agent'), 'latency_ms': elapsed_ms,
+            }, outcome='tool_error')
+        add_trace(trace, 'Model tool selection', 'tool_error', started, mode=llm.model_for('agent'))
         raise
-    meta = llm.pop_last_call_meta()
     if store and meta:
         record_telemetry(store, scope='case', ref_id=case_id, task='agent', meta=meta, outcome=name)
-    details = {'actor': 'model', 'mode': meta['model'] if meta else extractor_mode('agent'), 'call_id': call_id}
-    if meta and meta.get('total_tokens') is not None:
-        details['tokens'] = meta['total_tokens']
-    if meta and meta.get('cost_usd') is not None:
-        details['cost_usd'] = meta['cost_usd']
+    details = {'actor': 'model', 'call_id': call_id, **trace_metrics(meta, fallback_model=llm.model_for('agent'))}
     if name == 'request_review':
         add_trace(trace, name, 'needs_review', started, **details)
     return name, arguments, started, details
@@ -94,7 +92,7 @@ def save_plan(store, case_id, snapshot, result, trace, *, review_note=None):
 
 
 def plan_case(store, case_id, claim, trace, *, use_agent=True):
-    agent = TransferAgent(case_id, claim) if use_agent and extractor_mode() != 'local rules' else None
+    agent = TransferAgent(case_id, claim) if use_agent and llm.model_for('agent') != 'local rules' else None
     started, details = perf_counter(), {'actor': 'backend'}
     try:
         if agent:
@@ -173,28 +171,29 @@ def ingest(store, body, source_id, *, use_agent=True, supplier_mail_id=None):
 
     trace = []
     started = perf_counter()
-    llm.pop_last_call_meta()
     try:
-        claim = extract(body, as_of)
-    except ExtractionError as exc:
-        llm.pop_last_call_meta()
-        add_trace(trace, 'Email extraction', 'provider_error', started, mode=extractor_mode('extraction'))
-        return finish(store, case_id, 'analysis_failed', str(exc), trace)
-    meta = llm.pop_last_call_meta()
-    if meta:
-        record_telemetry(store, scope='case', ref_id=case_id, task='extraction', meta=meta, outcome=claim.intent)
-    trace_details = {'mode': meta['model'] if meta else extractor_mode('extraction')}
-    if meta and meta.get('total_tokens') is not None:
-        trace_details['tokens'] = meta['total_tokens']
-    if meta and meta.get('cost_usd') is not None:
-        trace_details['cost_usd'] = meta['cost_usd']
-    add_trace(trace, 'Email extraction', claim.intent, started, **trace_details)
-    with store.connect() as db:
-        db.execute('UPDATE cases SET claim = ? WHERE id = ?', (claim.model_dump_json(), case_id))
-    if claim.intent != 'eta_update':
-        return finish(store, case_id, claim.intent, claim.reason, trace)
-
-    return plan_case(store, case_id, claim, trace, use_agent=use_agent)
+        try:
+            extracted = extract(body, as_of)
+        except ExtractionError as exc:
+            elapsed_ms = round((perf_counter() - started) * 1000, 2)
+            record_telemetry(store, scope='case', ref_id=case_id, task='extraction', meta={
+                'provider': llm.provider_name(), 'model': llm.model_for('extraction'), 'latency_ms': elapsed_ms,
+            }, outcome='provider_error')
+            add_trace(trace, 'Email extraction', 'provider_error', started, mode=llm.model_for('extraction'))
+            return finish(store, case_id, 'analysis_failed', str(exc), trace)
+        claim, meta = extracted.claim, extracted.meta
+        if meta:
+            record_telemetry(store, scope='case', ref_id=case_id, task='extraction', meta=meta, outcome=claim.intent)
+        add_trace(trace, 'Email extraction', claim.intent, started,
+                  **trace_metrics(meta, fallback_model=llm.model_for('extraction')))
+        with store.connect() as db:
+            db.execute('UPDATE cases SET claim = ? WHERE id = ?', (claim.model_dump_json(), case_id))
+        if claim.intent != 'eta_update':
+            return finish(store, case_id, claim.intent, claim.reason, trace)
+        return plan_case(store, case_id, claim, trace, use_agent=use_agent)
+    except Exception:
+        finish(store, case_id, 'analysis_failed', 'An unexpected error prevented completing analysis.', trace)
+        raise
 
 
 def finish(store, case_id, status, note, trace):

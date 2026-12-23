@@ -6,11 +6,10 @@ from time import perf_counter
 import httpx
 
 from . import llm
-from .extraction import chat_message, extractor_mode
 from .operations import (ActionConflict, action_view, catalog_matches, mailbox, prepare_dispatch, prepare_email,
                          prepare_promotion_transfer, read_inventory, read_mail, read_supply_orders, run_promotion)
-from .ops import record_telemetry
-from .tool_agent import simulation_summary
+from .ops import record_telemetry, trace_metrics
+from .planning import simulation_summary
 from .workflow import get_case, ingest
 
 
@@ -47,6 +46,7 @@ TOOLS = [
     definition('draft_supplier_reply', 'Prepare an email to the sender of a message already read in this thread for one-click approval.',
                message_id='A retrieved email ID.', subject='Single-line subject.', body='The full reply in plain text.'),
 ]
+TOOL_SPECS = {entry['function']['name']: entry['function'] for entry in TOOLS}
 
 SYSTEM = (
     'You operate a single mock supply-chain workspace. Respond in plain language and keep answers short. '
@@ -76,12 +76,17 @@ SYSTEM = (
 ORDER_REQUEST = re.compile(r'\b(?:orders?|pos|tos|on order|inbound|expected arrival|eta|coming in)\b', re.I)
 MULTISTEP = re.compile(r'\b(?:draft|prepare|send|dispatch|approve|email|supplier update|analy[sz]e|simulate|compare|stockout|shortage|cancel|receive|create|promo(?:tion)?|what[- ]if|extra units)\b', re.I)
 PROMOTION_REQUEST = re.compile(r'\b(?:promo(?:tion)?|what[- ]if|extra units)\b', re.I)
+PO_ONLY_RE = re.compile(r'\b(?:purchase orders?|pos?)\b', re.I)
+TO_ONLY_RE = re.compile(r'\b(?:transfer orders?|tos)\b', re.I)
+DASHBOARD_REQUESTED_RE = re.compile(r'\b(?:selected product|selected sku|on the dashboard|this product|this sku)\b', re.I)
+ORDER_SUBJECT_RE = re.compile(r'\borders?\s+for\s+(.+)', re.I)
+IGNORED_ORDER_SUBJECT_RE = re.compile(r'(?:it|that|this|the selected|today|tomorrow|next|po)\b', re.I)
 
 
 def order_summary(result, message):
     name = result['product']['name']
-    po_only = bool(re.search(r'\b(?:purchase orders?|pos?)\b', message, re.I))
-    to_only = bool(re.search(r'\b(?:transfer orders?|tos)\b', message, re.I))
+    po_only = bool(PO_ONLY_RE.search(message))
+    to_only = bool(TO_ONLY_RE.search(message))
     purchase = result['purchase_orders'] if not to_only or po_only else []
     transfers = result['transfer_orders'] if not po_only or to_only else []
     sections = []
@@ -241,12 +246,12 @@ def execute_tool(store, thread_id, turn_id, name, args, references, sources, pre
 def parse_call(call):
     name = call['function']['name']
     arguments = json.loads(call['function']['arguments'])
-    tool = next((entry['function'] for entry in TOOLS if entry['function']['name'] == name), None)
-    if (call.get('type') != 'function' or not isinstance(call.get('id'), str) or not call['id'] or not tool
-            or not isinstance(arguments, dict) or set(arguments) != set(tool['parameters']['required'])):
+    tool_spec = TOOL_SPECS.get(name)
+    if (call.get('type') != 'function' or not isinstance(call.get('id'), str) or not call['id'] or not tool_spec
+            or not isinstance(arguments, dict) or set(arguments) != set(tool_spec['parameters']['required'])):
         raise ValueError('The model requested an invalid tool call.')
     for key, value in arguments.items():
-        schema_type = tool['parameters']['properties'][key]['type']
+        schema_type = tool_spec['parameters']['properties'][key]['type']
         valid_string = isinstance(value, str) and 0 < len(value.strip()) and len(value) <= 2400
         if ((schema_type == 'string' and valid_string) or (schema_type == 'integer' and type(value) is int)
                 or (schema_type == ['string', 'null'] and (value is None or valid_string))):
@@ -258,81 +263,93 @@ def parse_call(call):
 def run_chat(store, thread_id, turn_id, message, *, view_sku=None):
     if not start_turn(store, thread_id, turn_id, message):
         return read_thread(store, thread_id)
-    conversation, references, last_promotion = context_for(store, thread_id, turn_id)
-    resolution = catalog_matches(store, message)
-    names = resolution['products']
-    named_skus = {product['sku'] for product in names}
-    dashboard_changed = bool(view_sku and view_sku not in references['dashboard'])
-    dashboard_requested = bool(re.search(r'\b(?:selected product|selected sku|on the dashboard|this product|this sku)\b', message, re.I))
-    remembered = next(iter(references['products'])) if len(references['products']) == 1 else None
-    if view_sku:
-        references['dashboard'] = {view_sku}
-    preferred = next(iter(named_skus)) if len(named_skus) == 1 else (view_sku if dashboard_changed or dashboard_requested else remembered or view_sku)
-    promotion_skus = named_skus or ({preferred} if dashboard_requested and preferred else
-                                   {last_promotion['sku']} if last_promotion else set())
-    references['products'] = named_skus or ({preferred} if preferred else set())
-    simple_order_lookup = bool(preferred and len(named_skus) <= 1 and ORDER_REQUEST.search(message) and not MULTISTEP.search(message))
-    order_subject = re.search(r'\borders?\s+for\s+(.+)', message, re.I)
-    unknown_order_product = bool(not named_skus and order_subject and not MULTISTEP.search(message)
-                                 and not re.match(r'(?:it|that|this|the selected|today|tomorrow|next|po)\b', order_subject[1].strip(), re.I))
-    if view_sku:
-        conversation.insert(2, {'role': 'system', 'content': f'The dashboard is currently showing SKU {view_sku}.'})
-    if named_skus or preferred:
-        conversation.insert(2, {'role': 'system', 'content': 'Catalog-resolved product scope for this turn: ' + json.dumps({
-            'explicit_products': names, 'default_sku': preferred,
-        })})
-    conversation.append({'role': 'user', 'content': message})
+    references = {'mail': set(), 'search': set(), 'cases': set(), 'transfers': set(), 'products': set(), 'dashboard': set()}
     activity, sources = [], {}
     reply, status = 'The agent reached its tool limit. Try a more specific request.', 'error'
-    if resolution['ambiguous'] and (not MULTISTEP.search(message) or PROMOTION_REQUEST.search(message)):
-        reply, status = 'Which product should I check: ' + ' or '.join(item['name'] for item in names) + '?', 'complete'
-    elif unknown_order_product:
-        reply, status = 'I couldn’t match the product in that order request. What is its catalog name or SKU?', 'complete'
-    elif extractor_mode() == 'local rules':
-        reply = 'Agent chat needs an API key in the server environment. Inventory and the supplier inbox are still available.'
-    else:
-        try:
-            for _ in range(2 if simple_order_lookup else 9):
-                started = perf_counter()
-                llm.pop_last_call_meta()
-                tool_choice = {'type': 'function', 'function': {'name': 'read_supply_orders'}} if simple_order_lookup else 'auto'
-                result = chat_message(conversation, tools=TOOLS, tool_choice=tool_choice, parallel_tool_calls=False)
-                meta = llm.pop_last_call_meta()
-                calls = result.get('tool_calls') or []
-                if meta:
-                    tool_label = f"tool:{calls[0]['function']['name']}" if calls else 'reply'
-                    record_telemetry(store, scope='chat', ref_id=turn_id, task='agent', meta=meta, outcome=tool_label)
-                if not calls:
-                    content = result.get('content')
-                    if simple_order_lookup or not isinstance(content, str) or not content.strip():
-                        raise ValueError('The model returned no reply.')
-                    reply, status = content.strip()[:5000], 'complete'
-                    break
-                call, = calls
-                name, args = parse_call(call)
-                try:
-                    output = execute_tool(store, thread_id, turn_id, name, args, references, sources, preferred, named_skus, promotion_skus)
-                    outcome = 'complete'
-                except (ActionConflict, LookupError) as exc:
-                    output, outcome = {'error': str(exc)}, 'rejected'
-                entry = {'tool': name, 'outcome': outcome, 'ms': round((perf_counter() - started) * 1000), 'call_id': call['id']}
-                if meta:
-                    entry['model'] = meta['model']
-                    if meta.get('total_tokens') is not None:
-                        entry['tokens'] = meta['total_tokens']
-                    if meta.get('cost_usd') is not None:
-                        entry['cost_usd'] = meta['cost_usd']
-                activity.append(entry)
-                if simple_order_lookup and name == 'read_supply_orders' and outcome == 'complete':
-                    reply, status = order_summary(output, message), 'complete'
-                    break
-                conversation.extend([{'role': 'assistant', 'content': None, 'tool_calls': [call]},
-                                     {'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(output)}])
-        except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError):
-            reply = 'The model could not finish this turn. Try the request again. Any draft remains in approvals.'
-    with store.connect() as db:
-        db.execute('''UPDATE chat_turns SET reply = ?, status = ?, sources = ?, references_json = ?, activity = ?
-                      WHERE id = ? AND thread_id = ? AND status = 'running' ''',
-                   (reply, status, json.dumps(list(sources.values())),
-                    json.dumps({key: sorted(ids) for key, ids in references.items()}), json.dumps(activity), turn_id, thread_id))
+    try:
+        conversation, references, last_promotion = context_for(store, thread_id, turn_id)
+        resolution = catalog_matches(store, message)
+        names = resolution['products']
+        named_skus = {product['sku'] for product in names}
+        dashboard_changed = bool(view_sku and view_sku not in references['dashboard'])
+        dashboard_requested = bool(DASHBOARD_REQUESTED_RE.search(message))
+        remembered = next(iter(references['products'])) if len(references['products']) == 1 else None
+        if view_sku:
+            references['dashboard'] = {view_sku}
+        preferred = next(iter(named_skus)) if len(named_skus) == 1 else (view_sku if dashboard_changed or dashboard_requested else remembered or view_sku)
+        promotion_skus = named_skus or ({preferred} if dashboard_requested and preferred else
+                                       {last_promotion['sku']} if last_promotion else set())
+        references['products'] = named_skus or ({preferred} if preferred else set())
+        simple_order_lookup = bool(preferred and len(named_skus) <= 1 and ORDER_REQUEST.search(message) and not MULTISTEP.search(message))
+        order_subject = ORDER_SUBJECT_RE.search(message)
+        unknown_order_product = bool(not named_skus and order_subject and not MULTISTEP.search(message)
+                                     and not IGNORED_ORDER_SUBJECT_RE.match(order_subject[1].strip()))
+        if view_sku:
+            conversation.insert(2, {'role': 'system', 'content': f'The dashboard is currently showing SKU {view_sku}.'})
+        if named_skus or preferred:
+            conversation.insert(2, {'role': 'system', 'content': 'Catalog-resolved product scope for this turn: ' + json.dumps({
+                'explicit_products': names, 'default_sku': preferred,
+            })})
+        conversation.append({'role': 'user', 'content': message})
+
+        if resolution['ambiguous'] and (not MULTISTEP.search(message) or PROMOTION_REQUEST.search(message)):
+            reply, status = 'Which product should I check: ' + ' or '.join(item['name'] for item in names) + '?', 'complete'
+        elif unknown_order_product:
+            reply, status = 'I couldn’t match the product in that order request. What is its catalog name or SKU?', 'complete'
+        elif llm.model_for('agent') == 'local rules':
+            reply = 'Agent chat needs an API key in the server environment. Inventory and the supplier inbox are still available.'
+        else:
+            step_started = perf_counter()
+            try:
+                for _ in range(2 if simple_order_lookup else 9):
+                    step_started = started = perf_counter()
+                    tool_choice = {'type': 'function', 'function': {'name': 'read_supply_orders'}} if simple_order_lookup else 'auto'
+                    response = llm.complete(conversation, task='agent', tools=TOOLS, tool_choice=tool_choice, parallel_tool_calls=False)
+                    result, meta = response.message, response.meta
+                    calls = result.get('tool_calls') or []
+                    if meta:
+                        tool_label = f"tool:{calls[0]['function']['name']}" if calls else 'reply'
+                        record_telemetry(store, scope='chat', ref_id=turn_id, task='agent', meta=meta, outcome=tool_label)
+                    if not calls:
+                        content = result.get('content')
+                        if simple_order_lookup or not isinstance(content, str) or not content.strip():
+                            raise ValueError('The model returned no reply.')
+                        reply, status = content.strip()[:5000], 'complete'
+                        break
+                    call, = calls
+                    name, args = parse_call(call)
+                    try:
+                        output = execute_tool(store, thread_id, turn_id, name, args, references, sources, preferred, named_skus, promotion_skus)
+                        outcome = 'complete'
+                    except (ActionConflict, LookupError) as exc:
+                        output, outcome = {'error': str(exc)}, 'rejected'
+                    entry = {'tool': name, 'outcome': outcome, 'ms': round((perf_counter() - started) * 1000), 'call_id': call['id']}
+                    if meta:
+                        metrics = trace_metrics(meta)
+                        entry['model'] = metrics['mode']
+                        if 'tokens' in metrics:
+                            entry['tokens'] = metrics['tokens']
+                        if 'cost_usd' in metrics:
+                            entry['cost_usd'] = metrics['cost_usd']
+                    activity.append(entry)
+                    if simple_order_lookup and name == 'read_supply_orders' and outcome == 'complete':
+                        reply, status = order_summary(output, message), 'complete'
+                        break
+                    conversation.extend([{'role': 'assistant', 'content': None, 'tool_calls': [call]},
+                                         {'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(output)}])
+            except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError):
+                record_telemetry(store, scope='chat', ref_id=turn_id, task='agent', meta={
+                    'provider': llm.provider_name(), 'model': llm.model_for('agent'),
+                    'latency_ms': round((perf_counter() - step_started) * 1000, 2),
+                }, outcome='provider_error')
+                reply = 'The model could not finish this turn. Try the request again. Any draft remains in approvals.'
+    except Exception:
+        reply, status = 'The agent encountered an unexpected error. Try the request again.', 'error'
+        raise
+    finally:
+        with store.connect() as db:
+            db.execute('''UPDATE chat_turns SET reply = ?, status = ?, sources = ?, references_json = ?, activity = ?
+                          WHERE id = ? AND thread_id = ? AND status = 'running' ''',
+                       (reply, status, json.dumps(list(sources.values())),
+                        json.dumps({key: sorted(ids) for key, ids in references.items()}), json.dumps(activity), turn_id, thread_id))
     return read_thread(store, thread_id)

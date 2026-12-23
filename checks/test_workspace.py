@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from transferdesk.app import create_app
+from transferdesk.llm import LLMResponse
 from transferdesk.store import Store
 
 
@@ -18,21 +19,24 @@ class Workspace(unittest.TestCase):
         self.client = self.enterContext(TestClient(create_app(self.db_path)))
         self.thread = uuid4().hex
         self.enterContext(patch.dict('os.environ', {'OPENAI_API_KEY': ''}))
-        self.enterContext(patch('transferdesk.chat.extractor_mode', return_value='stub-model'))
 
     def chat(self, message, tools, thread=None, view_sku=None):
         def response(messages, **settings):
             self.assertFalse(settings['parallel_tool_calls'])
             if not steps:
-                return {'content': 'I checked the workspace.', 'tool_calls': []}
+                return LLMResponse(message={'content': 'I checked the workspace.', 'tool_calls': []}, meta=None)
             name, args = steps.pop(0)
             if callable(args):
                 args = args(json.loads(messages[-1]['content']))
-            return {'content': None, 'tool_calls': [{'type': 'function', 'id': f'call-{len(steps)}',
-                    'function': {'name': name, 'arguments': json.dumps(args)}}]}
+            return LLMResponse(
+                message={'content': None, 'tool_calls': [{'type': 'function', 'id': f'call-{len(steps)}',
+                         'function': {'name': name, 'arguments': json.dumps(args)}}]},
+                meta=None,
+            )
 
         steps = list(tools)
-        with patch('transferdesk.chat.chat_message', side_effect=response):
+        with patch('transferdesk.llm.model_for', side_effect=lambda task='default': 'stub-model' if task == 'agent' else 'local rules'), \
+             patch('transferdesk.llm.complete', side_effect=response):
             response = self.client.post(f'/chat/{thread or self.thread}/turns',
                                         json={'turn_id': uuid4().hex, 'message': message, 'view_sku': view_sku})
         self.assertEqual(response.status_code, 200, response.text)

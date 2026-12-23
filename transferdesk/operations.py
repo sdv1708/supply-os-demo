@@ -5,7 +5,8 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from .planning import project, simulate_promotion
-from .store import catalog_products, insert_transfer, planning_snapshot, snapshot_for, stock_locations
+from .store import (catalog_products, insert_transfer, next_sequence_id,
+                    planning_snapshot, snapshot_for, stock_locations)
 from .workflow import StaleProposal, schedule_transfer
 
 
@@ -13,14 +14,21 @@ class ActionConflict(Exception):
     pass
 
 
+WORD_TOKENS = re.compile(r'[a-z0-9]+')
+MAIL_STOPWORDS = frozenset({'the', 'for', 'find', 'po', 'about', 'latest', 'email', 'supplier', 'on'})
+STALE_PROMOTION = 'The supply plan changed. Rerun the promotion before approving a transfer.'
+
+
 def catalog_matches(store, query):
-    normalized = ' '.join(re.findall(r'[a-z0-9]+', query.casefold()))
+    normalized = ' '.join(WORD_TOKENS.findall(query.casefold()))
     with store.connect() as db:
         labels = db.execute('''SELECT sku, name, name AS term FROM catalog UNION ALL SELECT sku, name, sku FROM catalog
                          UNION ALL SELECT catalog.sku, name, alias FROM catalog JOIN catalog_aliases USING (sku)''').fetchall()
     matches = []
     for row in labels:
-        term = ' '.join(re.findall(r'[a-z0-9]+', row['term'].casefold()))
+        term = ' '.join(WORD_TOKENS.findall(row['term'].casefold()))
+        if not term:
+            continue
         matches.extend((hit.start(), hit.end(), row['sku'], row['name'])
                        for hit in re.finditer(r'\b' + re.escape(term) + r'\b', normalized))
     strongest = [match for match in matches if not any(
@@ -55,25 +63,37 @@ def inventory_snapshot(db, sku=None, *, projections=False):
     selected_sku = selected['sku']
     transfers = [dict(row) for row in db.execute('''SELECT transfers.*, dispatches.dispatched_at FROM transfers
                  LEFT JOIN dispatches ON transfer_id = transfers.id WHERE sku = ? ORDER BY transfers.id DESC''', (selected_sku,))]
+    raw_locations = stock_locations(db, selected_sku, plan['sku'])
+    avg_demands = (
+        {row['warehouse']: int(round(row['avg_d'])) for row in db.execute('SELECT warehouse, AVG(quantity) AS avg_d FROM demand GROUP BY warehouse') if row['avg_d'] is not None}
+        if selected_sku == plan['sku'] else {}
+    )
     warehouses = []
-    for location in stock_locations(db, selected_sku, plan['sku']):
+    for location in raw_locations:
         outbound = [row for row in transfers if row['source'] == location['id']]
         on_hand = location['opening'] - sum(row['quantity'] for row in outbound if row['dispatched_at'])
         reserved = sum(row['quantity'] for row in outbound if not row['dispatched_at'])
         inbound = sum(row['quantity'] for row in transfers if row['destination'] == location['id'] and row['dispatched_at'])
         daily_demand = location.get('daily_demand')
         if daily_demand is None:
-            row = db.execute('SELECT AVG(quantity) AS avg_d FROM demand WHERE warehouse = ?', (location['id'],)).fetchone()
-            daily_demand = int(round(row['avg_d'])) if row and row['avg_d'] is not None else 0
+            daily_demand = avg_demands.get(location['id'], 0)
         warehouses.append({**dict(location), 'daily_demand': daily_demand, 'on_hand': on_hand, 'reserved': reserved,
                            'available': on_hand - reserved, 'in_transit': inbound})
     inbound_pos = purchase_orders_for(db, selected_sku)
-    result = {'plan': {**plan, 'sku': selected_sku, 'item_name': selected['name']}, 'catalog': catalog,
-              'warehouses': warehouses, 'transfers': transfers, 'purchase_orders': inbound_pos,
-              'refreshed_at': datetime.now(UTC).isoformat()}
+    lanes = [dict(row) for row in db.execute('SELECT * FROM lanes ORDER BY source, destination')]
+    result = {
+        'plan': {**plan, 'sku': selected_sku, 'item_name': selected['name']},
+        'catalog': catalog,
+        'warehouses': warehouses,
+        'transfers': transfers,
+        'purchase_orders': inbound_pos,
+        'lanes': lanes,
+        'refreshed_at': datetime.now(UTC).isoformat(),
+    }
     if projections and inbound_pos:
         purchase = inbound_pos[0]
-        scenario = snapshot_for(db, purchase)
+        ordered_transfers = sorted(transfers, key=lambda row: (row['ship_date'], row['id']))
+        scenario = snapshot_for(db, purchase, plan=plan, warehouses=raw_locations, transfers=ordered_transfers)
         has_supplier_eta = purchase['expected_eta'] != purchase['eta']
         mitigated = any(row['po_line_id'] == purchase['id'] for row in transfers)
         if has_supplier_eta and not mitigated:
@@ -94,8 +114,13 @@ def inventory_snapshot(db, sku=None, *, projections=False):
         else:
             scenario['purchase_orders'] = [{**inbound, 'eta': inbound['expected_eta']} for inbound in inbound_pos]
             eta = purchase['expected_eta']
-            result['projection'] = {'warehouses': project(scenario, eta), 'eta': eta, 'po': purchase['number'],
-                                    'revised': has_supplier_eta, 'preview': None}
+            result['projection'] = {
+                'warehouses': project(scenario, eta),
+                'eta': eta,
+                'po': purchase['number'],
+                'revised': has_supplier_eta,
+                'preview': None,
+            }
     return result
 
 
@@ -103,6 +128,16 @@ def read_inventory(store, sku=None, *, projections=False):
     with store.connect() as db:
         db.execute('BEGIN')
         return inventory_snapshot(db, sku, projections=projections)
+
+
+def read_desk(store):
+    with store.connect() as db:
+        db.execute('BEGIN')
+        plan = dict(db.execute('SELECT * FROM plan').fetchone())
+        orders = [dict(row) for row in db.execute('SELECT * FROM purchase_orders ORDER BY number, line')]
+        warehouses = [dict(row) for row in db.execute('SELECT * FROM warehouses ORDER BY id')]
+        transfers = [dict(row) for row in db.execute('SELECT * FROM transfers ORDER BY approved_at DESC, id DESC')]
+    return {'plan': plan, 'orders': orders, 'warehouses': warehouses, 'transfers': transfers}
 
 
 def read_supply_orders(store, sku):
@@ -179,9 +214,6 @@ def promotion_is_current(db, scenario, result):
     return scenario['snapshot_key'] == snapshot_key(promotion_snapshot(db, result['sku'], result['destination'], result['source']))
 
 
-STALE_PROMOTION = 'The supply plan changed. Rerun the promotion before approving a transfer.'
-
-
 def prepare_promotion_transfer(store, thread_id, scenario_id, *, allowed_skus=None):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -203,11 +235,11 @@ def mailbox(store, query=None):
     with store.connect() as db:
         if not query:
             return [dict(row) for row in db.execute('SELECT * FROM supplier_mail ORDER BY received_at DESC LIMIT 30')]
-        terms = list(dict.fromkeys(re.findall(r'[a-z0-9]+', query.lower())))[:8]
-        terms = [term for term in terms if term not in {'the', 'for', 'find', 'po', 'about', 'latest', 'email', 'supplier', 'on'}]
+        terms = list(dict.fromkeys(WORD_TOKENS.findall(query.lower())))[:8]
+        terms = [term for term in terms if term not in MAIL_STOPWORDS]
         if not terms:
             return []
-        score = ' + '.join("(lower(subject) LIKE '%' || ? || '%') * 3 + (lower(body || ' ' || sender) LIKE '%' || ? || '%')" for _ in terms)
+        score = ' + '.join("(instr(lower(subject), ?) > 0) * 3 + (instr(lower(body || ' ' || sender), ?) > 0)" for _ in terms)
         values = [term for term in terms for _ in range(2)]
         return [dict(row) for row in db.execute(f'''SELECT id, sender, subject, received_at, {score} AS relevance
                      FROM supplier_mail WHERE relevance > 0 ORDER BY relevance DESC, received_at DESC LIMIT 5''', values)]
@@ -287,6 +319,26 @@ def prepare_email(store, thread_id, message_id, subject, body):
         return save_action(db, thread_id, 'email', f'email:{fingerprint}', payload)
 
 
+def _source_stock_position(db, sku, warehouse_id):
+    primary_sku = db.execute('SELECT sku FROM plan').fetchone()['sku']
+    if sku == primary_sku:
+        loc = db.execute('SELECT opening, floor FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
+    else:
+        loc = db.execute('SELECT opening, floor FROM sku_stock WHERE sku = ? AND warehouse = ?', (sku, warehouse_id)).fetchone()
+    if not loc:
+        raise ActionConflict('The source warehouse has no stock record for this SKU.')
+    rows = db.execute(
+        '''SELECT transfers.quantity, dispatches.dispatched_at FROM transfers
+           LEFT JOIN dispatches ON transfer_id = transfers.id
+           WHERE transfers.sku = ? AND transfers.source = ?''',
+        (sku, warehouse_id),
+    ).fetchall()
+    dispatched_qty = sum(row['quantity'] for row in rows if row['dispatched_at'])
+    reserved_qty = sum(row['quantity'] for row in rows if not row['dispatched_at'])
+    on_hand = loc['opening'] - dispatched_qty
+    return {'on_hand': on_hand, 'available': on_hand - reserved_qty, 'floor': loc['floor']}
+
+
 def apply_dispatch(db, payload):
     transfer = None
     if 'transfer_id' in payload:
@@ -302,7 +354,7 @@ def apply_dispatch(db, payload):
         raise ActionConflict('The inventory plan changed. Ask the agent to prepare a fresh dispatch.')
     if not transfer:
         transfer = schedule_transfer(db, payload['proposal_id'], payload['revision'])
-    warehouse = next(row for row in inventory_snapshot(db, transfer['sku'])['warehouses'] if row['id'] == transfer['source'])
+    warehouse = _source_stock_position(db, transfer['sku'], transfer['source'])
     if (transfer['ship_date'] != plan['as_of'] or warehouse['on_hand'] < transfer['quantity']
             or warehouse['available'] < warehouse['floor']):
         raise ActionConflict('The dispatch would violate the current stock or safety-floor constraints.')
@@ -319,9 +371,7 @@ def approve_action(store, thread_id, action_id):
         if not row:
             raise LookupError('Approval was not found.')
         action = action_view(row)
-        if action['status'] == 'applied':
-            return action
-        if action['status'] == 'stale':
+        if action['status'] in ('applied', 'stale'):
             return action
         payload = action['payload']
         if action['kind'] == 'dispatch':
@@ -341,7 +391,7 @@ def approve_action(store, thread_id, action_id):
             transfer = insert_transfer(db, result['transfer'], promotion_id=scenario['id'])
             receipt = {'id': transfer['id'], 'status': 'scheduled'}
         elif action['kind'] == 'email':
-            email_id = f'MAIL-{1001 + db.execute("SELECT COUNT(*) FROM supplier_outbox").fetchone()[0]}'
+            email_id = next_sequence_id(db, 'supplier_outbox', 'MAIL-')
             db.execute('''INSERT INTO supplier_outbox (id, action_id, message_id, recipient, subject, body)
                 VALUES (:id, :action_id, :message_id, :recipient, :subject, :body)''',
                        {**payload, 'id': email_id, 'action_id': action_id})

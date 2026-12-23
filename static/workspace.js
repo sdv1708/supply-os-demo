@@ -1,13 +1,18 @@
-const $ = (selector) => document.querySelector(selector);
+import {
+  $,
+  api,
+  currency as money,
+  dayDiff,
+  escapeHtml as escape,
+  icon,
+  number,
+  shortDate,
+  showError,
+  storageGet,
+  storageSet,
+} from './shared.js';
+
 const id = () => crypto.randomUUID().replaceAll('-', '');
-const number = new Intl.NumberFormat('en-US');
-const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
-const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[character]);
-const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
-const shortDate = (day) => date.format(new Date(day.length === 10 ? `${day}T12:00:00Z` : `${day.replace(' ', 'T').replace(/Z$/, '')}Z`));
 const suggestions = [
   ['Test a promotion', 'If our East Coast creatine promo sells 50 extra units per day from Dec 12 through Dec 14, can we cover it? Show what we could transfer from West Coast.'],
   ['Check a supplier delay', 'Find the latest supplier update for PO 2724 and tell me what is at risk. Prepare a dispatch for approval if a new transfer can help or if a transfer covering this shortage is already scheduled.'],
@@ -16,9 +21,10 @@ const suggestions = [
   ['Draft a supplier reply', 'Find the latest update for PO 2724 and draft a reply confirming we received the new date.'],
 ];
 
-let thread = localStorage.getItem('transfer-desk-thread') || id();
-localStorage.setItem('transfer-desk-thread', thread);
+let thread = storageGet('transfer-desk-thread') || id();
+storageSet('transfer-desk-thread', thread);
 let sending = false;
+let refreshingInventory = false;
 let inventory;
 let lastInventoryKey = '';
 let selectedSku = new URLSearchParams(location.search).get('sku')?.toUpperCase() || '';
@@ -30,25 +36,6 @@ let conversation = { turns: [], actions: [] };
 let mail = { inbox: [], outbox: [] };
 let folder = 'inbox';
 let selectedMail;
-
-async function api(path, payload) {
-  const response = await fetch(path, payload === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.[0]?.msg ?? 'The request failed.'));
-    error.status = response.status;
-    throw error;
-  }
-  return data;
-}
-
-function showError(selector, message = '') {
-  const element = $(selector);
-  element.textContent = message;
-  element.hidden = !message;
-}
 
 function warehouseName(code) {
   return inventory?.warehouses.find((item) => item.id === code)?.name || code;
@@ -220,7 +207,7 @@ function applyViewTabs() {
 
 function updateInventory(data) {
   inventory = data;
-  const { warehouses, plan, transfers, catalog, purchase_orders: purchaseOrders } = data;
+  const { warehouses, plan, transfers, catalog, purchase_orders: purchaseOrders, lanes = [] } = data;
   const selector = $('#product');
   if (selector.options.length !== catalog.length) {
     selector.innerHTML = catalog.map((item) => `<option value="${escape(item.sku)}">${escape(item.name)}</option>`).join('');
@@ -259,10 +246,18 @@ function updateInventory(data) {
   ].map(([label, value, cls, sub]) => `<dl class="sc-kpi"><dt>${label}</dt><dd class="${cls}">${value}</dd><p class="kpi-sub">${escape(sub)}</p></dl>`).join('');
 
   const nextTransit = transfers.find((t) => t.dispatched_at);
+  const primaryLane = lanes[0];
+  const laneHeadline = primaryLane
+    ? `${primaryLane.lead_days} days · ${money.format(primaryLane.unit_cents / 100)}/u`
+    : '2 days · $2/u';
+  const laneRoute = primaryLane
+    ? `${warehouseName(primaryLane.source).replace(' DC', '')} → ${warehouseName(primaryLane.destination).replace(' DC', '')}`
+    : 'West Coast → East Coast';
+
   $('#threshold-rail').innerHTML = `
     <dl class="rail-item"><dt>Safety stock floor</dt><dd><i class="dot amber"></i>${number.format(totalFloor)} units</dd><p class="rail-sub">${escape(floorSplit)}</p></dl>
     <dl class="rail-item"><dt>In transit</dt><dd><i class="dot blue"></i>${number.format(totalInTransit)} units</dd><p class="rail-sub">${nextTransit ? `${escape(nextTransit.id)} arrives ${escape(shortDate(nextTransit.arrival_date))}` : 'No dispatches in transit'}</p></dl>
-    <dl class="rail-item"><dt>Transfer lane</dt><dd><i class="dot muted"></i>2 days · $2/u</dd><p class="rail-sub">West Coast &rarr; East Coast</p></dl>
+    <dl class="rail-item"><dt>Transfer lane</dt><dd><i class="dot muted"></i>${escape(laneHeadline)}</dd><p class="rail-sub">${escape(laneRoute)}</p></dl>
     <div class="rail-warehouses">${warehouses.map((w) => `<div class="rail-wh"><strong>${escape(w.name)}</strong><span>${number.format(w.available)} avail${w.reserved ? ` · <span class="res-tag">${number.format(w.reserved)} res</span>` : ''} · floor ${number.format(w.floor)}</span></div>`).join('')}</div>
   `;
 
@@ -274,7 +269,6 @@ function updateInventory(data) {
   renderBucketTable(data);
   $('#warehouse-stock').innerHTML = warehouseBars(warehouses);
 
-  const dayDiff = (fromIso, toIso) => Math.round((new Date(`${toIso}T12:00:00Z`) - new Date(`${fromIso}T12:00:00Z`)) / 86400000);
   const hasPreview = Boolean(data.projection?.preview);
   const purchases = purchaseOrders.map((order) => {
     const delayed = order.expected_eta !== order.eta;
@@ -334,7 +328,9 @@ function updateInventory(data) {
   applyViewTabs();
 }
 
-async function refreshInventory() {
+async function refreshInventory({ force = false } = {}) {
+  if (refreshingInventory && !force) return;
+  refreshingInventory = true;
   const request = ++inventoryRequest;
   try {
     const data = await api(selectedSku ? `/inventory?sku=${encodeURIComponent(selectedSku)}` : '/inventory');
@@ -354,6 +350,8 @@ async function refreshInventory() {
       $('#inventory-status').textContent = 'Connection lost';
       $('#inventory-status').classList.add('reconnect');
     }
+  } finally {
+    if (request === inventoryRequest) refreshingInventory = false;
   }
 }
 
@@ -397,7 +395,7 @@ function renderConversation() {
   const { turns, actions } = conversation;
   const element = $('#conversation');
   if (!turns.length) {
-    element.innerHTML = `<div class="chat-empty"><h3>What needs your attention?</h3><div class="prompts">${suggestions.map(([label], index) => `<button type="button" class="button small" data-suggestion="${index}">${label}</button>`).join('')}</div></div>`;
+    element.innerHTML = `<div class="chat-empty"><h3>What needs your attention?</h3><div class="prompts">${suggestions.map(([label], index) => `<button type="button" class="button small" data-suggestion="${index}">${escape(label)}</button>`).join('')}</div></div>`;
   } else {
     element.innerHTML = turns.map((turn) => `<article class="message user" aria-label="You"><p>${escape(turn.message)}</p></article>
       <article class="message agent ${turn.status === 'error' ? 'error' : ''}" aria-label="Supply agent"><p>${escape(turn.reply ?? 'Checking the workspace…')}</p>${(turn.scenarios ?? []).map((scenario) => paintPromotion(scenario, actions)).join('')}${turn.sources?.length ? `<div class="sources">${turn.sources.map((source) => `<button class="button small source-link" type="button" data-source="${escape(source.id)}">${icon('file')}${escape(source.subject)}</button>`).join('')}</div>` : ''}</article>`).join('');
@@ -413,7 +411,7 @@ function renderConversation() {
 
 async function readChat() {
   const current = thread;
-  const state = await api(`/chat/${current}`);
+  const state = await api(`/chat/${encodeURIComponent(current)}`);
   if (current === thread) {
     conversation = state;
     renderConversation();
@@ -433,7 +431,7 @@ async function send(message) {
   $('#new-chat').disabled = true;
   renderConversation();
   try {
-    conversation = await api(`/chat/${current}/turns`, { turn_id: turnId, message, view_sku: inventory?.plan.sku });
+    conversation = await api(`/chat/${encodeURIComponent(current)}/turns`, { turn_id: turnId, message, view_sku: inventory?.plan.sku });
   } catch (error) {
     conversation.turns = conversation.turns.filter((turn) => turn.id !== turnId);
     $('#prompt').value = message;
@@ -451,7 +449,10 @@ async function confirmAction(button) {
   button.disabled = true;
   showError('#chat-error');
   try {
-    const approved = await api(`/chat/${current}/actions/${button.dataset.approve}/approve`, {});
+    const approved = await api(
+      `/chat/${encodeURIComponent(current)}/actions/${encodeURIComponent(button.dataset.approve)}/approve`,
+      {},
+    );
     if (current === thread) {
       if (approved.kind === 'promotion_transfer') {
         lastApprovedTransferId = approved.receipt.id;
@@ -467,7 +468,7 @@ async function confirmAction(button) {
         $('#chat-status').textContent = 'Reply recorded in the demo outbox.';
       }
     }
-    await refreshInventory();
+    await refreshInventory({ force: true });
     if (current === thread) await readChat();
   } catch (error) {
     button.disabled = false;
@@ -483,7 +484,10 @@ async function prepareScenario(button) {
   button.disabled = true;
   showError('#chat-error');
   try {
-    await api(`/chat/${current}/scenarios/${button.dataset.scenario}/draft`, {});
+    await api(
+      `/chat/${encodeURIComponent(current)}/scenarios/${encodeURIComponent(button.dataset.scenario)}/draft`,
+      {},
+    );
     if (current === thread) await readChat();
   } catch (error) {
     if (current === thread) showError('#chat-error', error.message);
@@ -546,7 +550,7 @@ $('#prompt').addEventListener('keydown', (event) => {
 $('#product').addEventListener('change', (event) => {
   selectedSku = event.target.value;
   bucketOffset = 0;
-  refreshInventory();
+  refreshInventory({ force: true });
 });
 document.querySelectorAll('.sc-tab').forEach((btn) => btn.addEventListener('click', () => {
   activeView = btn.dataset.view;
@@ -566,7 +570,7 @@ document.addEventListener('keydown', (event) => {
 });
 $('#new-chat').addEventListener('click', () => {
   thread = id();
-  localStorage.setItem('transfer-desk-thread', thread);
+  storageSet('transfer-desk-thread', thread);
   conversation = { turns: [], actions: [] };
   showError('#chat-error');
   renderConversation();
@@ -621,4 +625,4 @@ setInterval(() => {
     readChat().catch((error) => showError('#chat-error', error.message));
   }
 }, 3500);
-window.addEventListener('focus', refreshInventory);
+window.addEventListener('focus', () => refreshInventory());
